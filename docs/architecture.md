@@ -94,8 +94,11 @@ runs, on CS0:
    `TIMEOUT`. The counter is a 20-bit XNOR LFSR in `B2[31:12]`.
 
 The store is then acknowledged. With `WEN=0` the store is acknowledged and
-ignored. `WEN` is not cleared by an op. The flash must have its QE bit set
-(needed for `0xEB` and `0x32` anyway).
+ignored. `WEN` is not cleared by an op.
+
+The flash must have its non-volatile QE bit set (status register 2, bit 1)
+for `0xEB` and `0x32`. Nothing on chip can set it, so it is set once when the
+image is loaded. The W25Q128JVSIM on the QSPI Pmod ships with QE=0.
 
 ## Pinout
 
@@ -107,9 +110,17 @@ ignored. `WEN` is not cleared by an op. The flash must have its QE bit set
 | `uio[1]`, `uio[2]`, `uio[4]`, `uio[5]` | SD0, SD1, SD2, SD3 (bidir) |
 | `uio[3]` | SCK (out) |
 | `uio[6]` | CS1# PSRAM (out) |
-| `uio[7]` | bidirectional GPIO (input after reset). This is CS2 on the TT QSPI Pmod, so leave it as an input (pulled high) if a second RAM is fitted |
+| `uio[7]` | bidirectional GPIO (input after reset) |
 
-This matches the Tiny Tapeout QSPI Pmod (W25Q128 flash on CS0, APS6404L PSRAM on CS1).
+This matches the [QSPI Pmod](https://github.com/mole99/qspi-pmod): W25Q128JVSIM flash
+on CS0 and APS6404L PSRAM "RAM A" on CS1, all at 3.3 V. Its second APS6404L ("RAM B") has its
+CS# on uio7/CS2. The SoC never addresses it, but driving uio7 low as a GPIO selects
+it, and it would then answer the next read on the shared SD lines (bus contention).
+Keep uio7 an input (the Pmod pulls CS2 high) unless the Pmod's CS2 trace is cut.
+
+`uo_out[0]` is a software UART: `sw/common/print.c` takes a fixed 3810 clocks per
+bit (13,123 baud at 50 MHz; 9600 baud at 36.576 MHz). Each extra `UART_DELAY`
+iteration adds about 1690 clocks, too coarse to reach a standard rate at 50 MHz.
 
 ## Hardening
 
