@@ -122,6 +122,7 @@ module qspi_rf #(
                        (state == S_RD1) ? i_rreg1 : i_wreg0;
     wire [23:0] wadr = {i_dbus_adr[23:2], wofs};   // store / flash-op address
     wire [23:0] addr24 =
+        fop_st ? wadr :                             // flash op address
         (state == S_MEM)
             ? (mem_i ? i_ibus_adr[23:0] : (we ? wadr : i_dbus_adr[23:0]))
             : (RF_BASE | {17'b0, rfidx, 2'b00});
@@ -168,7 +169,6 @@ module qspi_rf #(
     end
 `endif
 `endif
-    wire        fabit = wadr[5'd31 - step];
 
     // outputs
     assign cs0_n = !(in_txn && !cs1);
@@ -176,7 +176,12 @@ module qspi_rf #(
 
     wire [7:0] cmd   = fop_st ? fcmd : (we ? 8'h38 : 8'hEB);
     wire       cmdb  = cmd[3'd7 - step[2:0]];
-    wire [3:0] adrn  = addr24[(5'd13 - step) * 4 +: 4];
+    // address nibble: quad (steps 8-13) or, in S_FOP, the nibble holding
+    // serial address bit 31-step (steps 8-31): one mux serves both
+    wire [4:0] qnib  = 5'd13 - step;
+    wire [2:0] anib  = fop_st ? ~step[4:2] : qnib[2:0];
+    wire [3:0] adrn  = addr24[anib * 4 +: 4];
+    wire       fabit = adrn[~step[1:0]];
 
     // store data: lane-placed like sel; first emitted nibble is the lane's
     // high nibble (wire order b0hi, b0lo, ...). RF write emits B1[3:0].
@@ -406,7 +411,7 @@ module qspi_rf #(
     end
 
     wire _unused = &{1'b0, i_ibus_adr[31:25], i_dbus_adr[31:25], lane[3:2],
-                     i_dbus_adr[1:0], 1'b0};
+                     i_dbus_adr[1:0], qnib[4:3], 1'b0};
 
 endmodule
 `default_nettype wire

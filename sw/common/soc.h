@@ -34,9 +34,9 @@
 /* fail: tohost=0 and fail code (test number << 1) | 1 just below it */
 #define FAIL(n) do { TOHOST = 0; REG32(0x0101FEF8) = ((n) << 1) | 1; for(;;); } while (0)
 
-/* bit-banged UART TX on uo_out[0]. UART_DELAY 1 = 3810 clk per bit
- * (13123 baud at 50 MHz, 9600 baud at 36.576 MHz); each extra iteration adds
- * ~1690 clk. The CPU runs from QSPI, so 115200 is out of reach. */
+/* bit-banged UART TX on uo_out[0]. UART_DELAY 1 = 3860 clk per bit
+ * (12953 baud at 50 MHz, 9600 baud at 37.056 MHz); each extra iteration adds
+ * ~1700 clk. The CPU runs from QSPI, so 115200 is out of reach. */
 #define UART_DELAY       1  /* iterations of delay loop per bit cell */
 
 #endif

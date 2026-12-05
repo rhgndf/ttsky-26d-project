@@ -49,13 +49,21 @@ copies `.data` from flash to PSRAM, clears `.bss` and calls `main`.
 
 * SCK = clk/2, SPI mode 0. All pad outputs (`cs*_n`, `sd_out`, `sd_oe`) are
   combinational on the engine state and only change on the clk edge that lowers
-  SCK; `sd_in` is sampled on the clk edge that raises SCK.
+  SCK.
+* `sd_in` is sampled **late**, on the clk edge that lowers SCK, which is the
+  same edge on which the memory launches its next nibble. The path from the
+  SCK pad to the memory and back through the input pad and the Tiny Tapeout
+  IO mux therefore gets a whole SCK period (40 ns at 50 MHz) rather than half
+  of one. Hold is covered by the same round trip plus the memory's output
+  hold time.
 * One 5-bit step counter counts SCK periods. Steps 0-7 command (serial, SD0),
   8-13 24-bit address (quad, MSN first), then:
   * **Read `0xEB`** (flash and PSRAM): 14-15 mode byte driven `0x00` (never
     enters continuous-read mode), 16-19 bus released (4 dummy), 20-27 eight data
-    nibbles, wire order b0hi, b0lo, ... b3lo. That is 6 wait cycles, the
-    W25Q128JV default and the APS6404L requirement.
+    nibbles, wire order b0hi, b0lo, ... b3lo, captured as SCK falls at the end
+    of each step. The transaction ends one clk later, on the low half of step
+    28. That is 6 wait cycles, the W25Q128JV default and the APS6404L
+    requirement.
   * **Write `0x38`** (PSRAM): 2/4/8 data nibbles for 1/2/4 bytes starting at the
     first selected byte lane, so sub-word stores need no read-modify-write.
 * CS# is high for at least 2 clk (40 ns at 50 MHz) between transactions, and 3 clk
@@ -87,8 +95,8 @@ runs, on CS0:
 1. `0x06` WREN; CS# high.
 2. `0x20` + 24-bit serial address (erase), or `0x32` + 24-bit serial address +
    1/2/4 quad data bytes (program); CS# high for at least 3 clk.
-3. `0x05` read status (8 SCK command, 8 SCK released, BUSY sampled on SD1 at the
-   last bit), repeated until BUSY is clear. After `2^POLL_BITS` busy polls
+3. `0x05` read status (8 SCK command, 8 SCK released, BUSY taken from SD1 as
+   SCK falls after the last bit), repeated until BUSY is clear. After `2^POLL_BITS` busy polls
    (`POLL_BITS=20` in silicon: about 34 clk per poll, ~0.7 s at 50 MHz, above the
    W25Q128JV 400 ms maximum sector-erase time), the op ends anyway and sets
    `TIMEOUT`. The counter is a 20-bit XNOR LFSR in `B2[31:12]`.
@@ -118,9 +126,9 @@ CS# on uio7/CS2. The SoC never addresses it, but driving uio7 low as a GPIO sele
 it, and it would then answer the next read on the shared SD lines (bus contention).
 Keep uio7 an input (the Pmod pulls CS2 high) unless the Pmod's CS2 trace is cut.
 
-`uo_out[0]` is a software UART: `sw/common/print.c` takes a fixed 3810 clocks per
-bit (13,123 baud at 50 MHz; 9600 baud at 36.576 MHz). Each extra `UART_DELAY`
-iteration adds about 1690 clocks, too coarse to reach a standard rate at 50 MHz.
+`uo_out[0]` is a software UART: `sw/common/print.c` takes a fixed 3860 clocks per
+bit (12,953 baud at 50 MHz; 9600 baud at 37.056 MHz). Each extra `UART_DELAY`
+iteration adds about 1700 clocks, too coarse to reach a standard rate at 50 MHz.
 
 ## Hardening
 

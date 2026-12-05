@@ -6,12 +6,13 @@
 // 0x32 quad page program (WEL-gated, AND semantics), 0x20 sector erase
 // (WEL-gated, 4 KiB -> 0xFF), 0x05 read status ({6'b0,WEL,BUSY} on SD1,
 // MSB first, repeated while CS is low). BUSY stays set for BUSY_POLLS
-// polls after program/erase, or forever with +STUCK_BUSY.
+// polls after program/erase, or forever while `stuck_busy` is set (test.py
+// sets it for the TIMEOUT test).
 // Protocol checks on `error` / $display "FLASH_ERROR":
 //  - unknown command; program/erase without WEL or while BUSY
 //  - wrong host drive (oe) per phase; SD contention; cut phases
-//  - CS# deselect time after a program/erase command < tSHSL2 (50 ns,
-//    W25Q128JV "Erase or Program -> Read Status Registers")
+//  - CS# deselect time < tSHSL1 (10 ns), or < tSHSL2 (50 ns) after a
+//    program/erase command (W25Q128JV "Erase or Program -> Read Status")
 module flash_model #(
     parameter SIZE = 1024 * 1024,
     parameter BUSY_POLLS = 3
@@ -29,28 +30,29 @@ module flash_model #(
 
     reg [1023:0] hexfile;
     integer ki;
-    integer stuck_busy;
+    reg     stuck_busy;       // set by test.py: BUSY never clears
     integer op_count;         // accepted 0x20/0x32 ops (dup-op check)
-    reg        wel, busy;
-    integer    busy_n;
-    localparam TSHSL2_NS = 50;
+    reg        wel;
+    integer    busy_n;        // status polls left until BUSY clears
+    wire       busy = (busy_n != 0);
+    // CS# deselect time the last txn requires before the next select
+    localparam TSHSL1_NS = 10, TSHSL2_NS = 50;
     reg        pe_txn;        // current CS-low txn is a program/erase
-    reg        pe_last;       // previous txn was a program/erase
+    integer    tshsl_ns;
     time       t_cs_hi;       // when CS# last went high
     initial begin
-        pe_txn  = 1'b0;
-        pe_last = 1'b0;
-        t_cs_hi = 0;
+        stuck_busy = 1'b0;
+        pe_txn   = 1'b0;
+        tshsl_ns = 0;
+        t_cs_hi  = 0;
         error  = 1'b0;
         sd_drv = 4'b0;
         sd_oe  = 4'b0;
         wel    = 1'b0;
         op_count = 0;
-        busy   = 1'b0;
         busy_n = 0;
         for (ki = 0; ki < SIZE; ki = ki + 1) mem[ki] = 8'h00;
         if ($value$plusargs("HEX=%s", hexfile)) $readmemh(hexfile, mem);
-        stuck_busy = $test$plusargs("STUCK_BUSY");
     end
 
     localparam S_CMD = 0, S_ADDR = 1, S_MODE = 2, S_DUMMY = 3,
@@ -80,7 +82,7 @@ module flash_model #(
         end
     endfunction
 
-    wire [7:0] stat = {6'b0, wel, busy | (stuck_busy != 0)};
+    wire [7:0] stat = {6'b0, wel, busy};
     wire [3:0] stat_bit = {2'b0, stat[7 - (outcnt & 7)], 1'b0};
 
     // see psram_model: 1 ns settle so zero-time decode transients don't count
@@ -146,8 +148,7 @@ module flash_model #(
                         for (ki = 0; ki < 4096; ki = ki + 1)
                             mem[((addr & ~24'hFFF) + ki) & (SIZE-1)] = 8'hFF;
                         wel    <= 1'b0;
-                        busy   <= 1'b1;
-                        busy_n <= BUSY_POLLS;
+                        busy_n = BUSY_POLLS;
                         state  = S_IDLE;
                     end
                 end
@@ -201,17 +202,16 @@ module flash_model #(
     end
 
     always @(negedge cs_n) begin
-        if (pe_last && ($time - t_cs_hi) < TSHSL2_NS)
-            err("CS# high < tSHSL2 (50 ns) after program/erase");
-        pe_last = 1'b0;
+        if (($time - t_cs_hi) < tshsl_ns)
+            err("CS# deselect shorter than tSHSL1/tSHSL2");
     end
 
     always @(posedge cs_n) begin
         sd_oe  <= 4'b0;
         outcnt <= 0;
-        t_cs_hi = $time;
-        pe_last = pe_txn;
-        pe_txn  = 1'b0;
+        t_cs_hi  = $time;
+        tshsl_ns = pe_txn ? TSHSL2_NS : TSHSL1_NS;
+        pe_txn   = 1'b0;
         if (state == S_RD && outcnt < 8 && outcnt != 0)
             err("read data phase cut short");
         if (state == S_WDATA) begin
@@ -222,13 +222,10 @@ module flash_model #(
                     mem[(maddr + ki) & (SIZE-1)] &
                     wdat[8*((wnib >> 1) - 1 - ki) +: 8];   // AND-program
             wel    <= 1'b0;
-            busy   <= 1'b1;
-            busy_n <= BUSY_POLLS;
+            busy_n = BUSY_POLLS;
         end
-        if (state == S_STAT && busy_n > 0) begin
+        if (state == S_STAT && busy_n > 0 && !stuck_busy)
             busy_n = busy_n - 1;
-            if (busy_n == 0) busy <= 1'b0;
-        end
         state <= S_CMD;
         cnt   <= 0;
     end

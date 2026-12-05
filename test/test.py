@@ -10,12 +10,11 @@ GATES = os.getenv("GATES") == "yes"
 HEX = cocotb.plusargs.get("HEX", "")
 
 
-async def uart_rx(dut, chars, timeout_ns=60_000_000):
+async def uart_rx(dut, edges, timeout_ns=60_000_000):
     """Record uo_out[0] edges; decode frames afterwards. Bit width is the
     minimum observed pulse width (a 'start bit' may merge with leading zero
     data bits, so it cannot be measured from a single pulse)."""
     tx = dut.uo_out
-    edges = chars  # reuse the list: [(t_ns, level), ...]
     t = 0
     prev = 0
     armed = False  # ignore edges until the line has gone idle-high once
@@ -40,8 +39,9 @@ def uart_decode(edges):
     """Decode 8N1 frames from a (time, level) edge list."""
     if not edges:
         return b""
-    widths = sorted({b - a for (a, _), (b, _) in zip(edges, edges[1:]) if b - a >= 400})
-    if not widths:
+    bit = min((b - a for (a, _), (b, _) in zip(edges, edges[1:]) if b - a >= 400),
+              default=None)
+    if bit is None:
         return b""
     n = len(edges)
 
@@ -54,7 +54,6 @@ def uart_decode(edges):
                 break
         return lvl
 
-    bit = widths[0]
     out = bytearray()
     i = 0
     while i < n:
@@ -92,80 +91,51 @@ async def wait_tohost(dut, timeout_ns=200_000_000):
     return int(dut.tohost_val.value)
 
 
-async def run_program(dut, name, expect_uart=b"", timeout_ns=200_000_000):
+# Per-image expectations, keyed by the HEX basename (all rv32ui-p-* share one
+# entry). An image with no entry fails, so `make test-progs` can never report
+# PASS for an image nothing checked.
+#   uart        string that must appear in the UART output
+#   op_count    program/erase ops that must reach the flash, each exactly once
+#   stuck_busy  flash never clears BUSY (exercises the TIMEOUT path)
+#   gates       also run under GATES=yes (gate-level CI runs hello only)
+#   timeout_ns  limit for the tohost write
+IMAGES = {
+    "hello":        dict(uart=b"Hello RV32I\n", gates=True),
+    "memtest":      dict(uart=b"memtest done\n"),
+    "rftest":       dict(uart=b"rftest done\n"),
+    # main.c: 1 erase + 2 sw + 1 sh + 2 sb WEN=1 window stores
+    "flashtest":    dict(uart=b"flashtest done\n", op_count=6),
+    "flashtimeout": dict(uart=b"flashtimeout done\n", op_count=1,
+                         stuck_busy=True),
+    "periphtest":   dict(uart=b"periphtest done\n"),
+    "rv32ui":       dict(timeout_ns=400_000_000),
+}
+NAME = os.path.basename(HEX).removesuffix(".hex")
+CFG = IMAGES.get("rv32ui" if NAME.startswith("rv32ui-") else NAME)
+
+
+@cocotb.test(skip=CFG is not None and GATES and not CFG.get("gates"))
+async def test_image(dut):
+    assert CFG is not None, f"no IMAGES entry for HEX={HEX!r} in test/test.py"
+    cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
     edges = []
     rx = cocotb.start_soon(uart_rx(dut, edges))
     await reset(dut)
-    val = await wait_tohost(dut, timeout_ns)
+    dut.flash.stuck_busy.value = int(CFG.get("stuck_busy", False))
+    val = await wait_tohost(dut, CFG.get("timeout_ns", 200_000_000))
     rx.cancel()
     if os.getenv("UART_DEBUG"):
         print("EDGES", edges)
     chars = uart_decode(edges)
-    assert val is not None, f"{name}: no tohost write (uart={chars!r})"
-    assert int(dut.psram_error.value) == 0, f"{name}: PSRAM protocol error"
-    assert int(dut.flash_error.value) == 0, f"{name}: flash protocol error"
-    assert int(dut.bus_error.value) == 0, f"{name}: shared QSPI bus error"
-    assert val == 1, f"{name}: tohost={val:#x} (uart={chars!r})"
-    if expect_uart:
-        assert expect_uart in chars, \
-            f"{name}: expected {expect_uart!r} in uart output {chars!r}"
-
-
-@cocotb.test(skip="hello" not in HEX)   # also runs under GATES=yes
-async def test_hello(dut):
-    cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
-    await run_program(dut, "hello", expect_uart=b"Hello RV32I\n")
-
-
-@cocotb.test(skip=GATES or "memtest" not in HEX)
-async def test_memtest(dut):
-    cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
-    await run_program(dut, "memtest", expect_uart=b"memtest done\n")
-
-
-@cocotb.test(skip=GATES or "rftest" not in HEX)
-async def test_rftest(dut):
-    cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
-    await run_program(dut, "rftest", expect_uart=b"rftest done\n")
-
-
-@cocotb.test(skip=GATES or "flashtest" not in HEX)
-async def test_flashtest(dut):
-    cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
-    await run_program(dut, "flashtest", expect_uart=b"flashtest done\n")
-    # 6 WEN=1 window stores in main.c: 1 erase + 2 sw + 1 sh + 2 sb;
-    # each must reach the flash exactly once (dup-op regression check)
-    assert int(dut.flash.op_count.value) == 6, \
-        f"flashtest: op_count={int(dut.flash.op_count.value)}, expected 6"
-
-
-@cocotb.test(skip=GATES or "flashtimeout" not in HEX)
-async def test_flashtimeout(dut):
-    cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
-    await run_program(dut, "flashtimeout", expect_uart=b"flashtimeout done\n")
-    # 1 WEN=1 erase-window store in main.c
-    assert int(dut.flash.op_count.value) == 1, \
-        f"flashtimeout: op_count={int(dut.flash.op_count.value)}, expected 1"
-
-
-@cocotb.test(skip=GATES or "periphtest" not in HEX)
-async def test_periphtest(dut):
-    cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
-    await run_program(dut, "periphtest", expect_uart=b"periphtest done\n")
-
-
-@cocotb.test(skip=GATES or "rv32ui" not in HEX)
-async def test_riscv(dut):
-    cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
-    await run_program(dut, HEX.split("/")[-1], timeout_ns=400_000_000)
-
-
-# Every firmware image must be claimed by one of the tests above; otherwise
-# `make test-progs` would report PASS for an image with all tests skipped.
-KNOWN_IMAGES = ("hello", "memtest", "rftest", "flashtest", "flashtimeout",
-                "periphtest", "rv32ui")
-
-
-@cocotb.test(skip=any(k in HEX for k in KNOWN_IMAGES))
-async def test_unknown_image(dut):
-    assert False, f"no test claims HEX={HEX!r}; add one to test/test.py"
+    assert val is not None, f"{NAME}: no tohost write (uart={chars!r})"
+    assert int(dut.psram_error.value) == 0, f"{NAME}: PSRAM protocol error"
+    assert int(dut.flash_error.value) == 0, f"{NAME}: flash protocol error"
+    assert int(dut.bus_error.value) == 0, f"{NAME}: shared QSPI bus error"
+    assert val == 1, f"{NAME}: tohost={val:#x} (uart={chars!r})"
+    if "uart" in CFG:
+        assert CFG["uart"] in chars, \
+            f"{NAME}: expected {CFG['uart']!r} in uart output {chars!r}"
+    if "op_count" in CFG:
+        n = int(dut.flash.op_count.value)
+        assert n == CFG["op_count"], \
+            f"{NAME}: op_count={n}, expected {CFG['op_count']}"

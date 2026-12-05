@@ -14,11 +14,6 @@ PROJECT_SOURCES := $(shell sed -n 's/^ *- *"\(.*\.v\)"$$/\1/p' $(SRC_DIR)/../inf
 HEX ?= fw/hello.hex
 PLUSARGS += +HEX=$(HEX)
 
-# flashtimeout needs a flash that never finishes (poll limit lives in tb.v)
-ifeq ($(HEX),fw/flashtimeout.hex)
-PLUSARGS += +STUCK_BUSY
-endif
-
 ifneq ($(GATES),yes)
 
 # RTL simulation:
