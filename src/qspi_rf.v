@@ -180,7 +180,8 @@ module qspi_rf #(
     // serial address bit 31-step (steps 8-31): one mux serves both
     wire [4:0] qnib  = 5'd13 - step;
     wire [2:0] anib  = fop_st ? ~step[4:2] : qnib[2:0];
-    wire [3:0] adrn  = addr24[anib * 4 +: 4];
+    wire [31:0] addr32 = {8'b0, addr24};   // nibbles 7-6: mode byte 0x00
+    wire [3:0] adrn  = addr32[anib * 4 +: 4];
     wire       fabit = adrn[~step[1:0]];
 
     // store data: lane-placed like sel; first emitted nibble is the lane's
@@ -193,10 +194,11 @@ module qspi_rf #(
 
     // sd_out only matters where sd_oe is set, so it is not zeroed
     // elsewhere; serial phases drive SD0 only. The read mode byte (steps
-    // 14-15) must be 0x00: 0bxx10 would put the flash in continuous read.
+    // 14-15, adrn nibbles 7-6) comes from the zero padding in addr32: it
+    // must be 0x00, since 0bxx10 would put the flash in continuous read.
     wire ser  = is_cmd || f_addr;
     wire quad = wr_data || (!fop_st && (is_addr || rd_mode));
-    assign sd_out = wr_data ? wnib : rd_mode ? 4'b0000 :
+    assign sd_out = wr_data ? wnib :
                     {adrn[3:1], ser ? (is_cmd ? cmdb : fabit) : adrn[0]};
     assign sd_oe  = !in_txn ? 4'b0000 :
                     ser ? 4'b0001 : quad ? 4'b1111 : 4'b0000;
