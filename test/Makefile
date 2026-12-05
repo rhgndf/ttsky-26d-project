@@ -51,17 +51,17 @@ COCOTB_TEST_MODULES = test
 include $(shell cocotb-config --makefiles)/Makefile.sim
 
 # Run every firmware image through its own sim (each test self-selects by
-# +HEX; test.py fails an image no test claims). The last image's sim output
-# is in test-progs.log; on failure its tail is printed.
+# +HEX; test.py fails an image no test claims), JOBS at a time, without
+# waveforms. Per-image results/logs land in $(SIM_BUILD)/progs/; a failing
+# image's log tail is printed.
 FW_HEXS := $(sort $(wildcard fw/*.hex))
-test-progs:
-	@set -e; for h in $(FW_HEXS); do \
-	  rm -f results.xml; \
-	  if $(MAKE) HEX=$$h results.xml >test-progs.log 2>&1 && test -f results.xml && \
-	     ! grep -qE '<(failure|error)' results.xml; then \
-	    echo "PASS $$h"; \
-	  else \
-	    echo "FAIL $$h"; tail -n 40 test-progs.log; exit 1; \
-	  fi; \
-	done
+JOBS ?= $(shell nproc)
+test-progs: $(SIM_BUILD)/sim.vvp
+	@mkdir -p $(SIM_BUILD)/progs
+	@printf '%s\n' $(FW_HEXS) | xargs -P $(JOBS) -I{} sh -c '\
+	  n=$$(basename {} .hex); r=$(SIM_BUILD)/progs/$$n.xml; l=$(SIM_BUILD)/progs/$$n.log; \
+	  rm -f $$r; \
+	  if $(MAKE) --no-print-directory WAVES=0 HEX={} COCOTB_RESULTS_FILE=$$r $$r >$$l 2>&1 && \
+	     test -f $$r && ! grep -qE "<(failure|error)" $$r; then echo "PASS {}"; \
+	  else echo "FAIL {}"; tail -n 40 $$l; exit 1; fi'
 .PHONY: test-progs

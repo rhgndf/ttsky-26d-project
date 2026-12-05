@@ -1,7 +1,8 @@
 import os
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import RisingEdge, Timer, ClockCycles, with_timeout
+from cocotb.triggers import RisingEdge, ClockCycles, with_timeout
+from cocotb.utils import get_sim_time
 
 CLK_NS = 20            # 50 MHz
 GATES = os.getenv("GATES") == "yes"
@@ -10,29 +11,26 @@ GATES = os.getenv("GATES") == "yes"
 HEX = cocotb.plusargs.get("HEX", "")
 
 
-async def uart_rx(dut, edges, timeout_ns=60_000_000):
+async def uart_rx(dut, edges):
     """Record uo_out[0] edges; decode frames afterwards. Bit width is the
     minimum observed pulse width (a 'start bit' may merge with leading zero
     data bits, so it cannot be measured from a single pulse)."""
     tx = dut.uo_out
-    t = 0
-    prev = 0
+    prev = None
     armed = False  # ignore edges until the line has gone idle-high once
-    while t < timeout_ns:
-        await Timer(200, unit="ns")
-        t += 200
+    while True:
+        await tx.value_change      # wakes only when GPIO is written
         try:
             v = int(tx.value[0])
         except ValueError:
-            v = prev
-        if not armed:
-            if v == 1:
-                armed = True
-            prev = v
             continue
-        if v != prev:
-            edges.append((t, v))
-            prev = v
+        if v == prev:
+            continue
+        prev = v
+        if not armed:
+            armed = v == 1
+            continue
+        edges.append((get_sim_time("ns"), v))
 
 
 def uart_decode(edges):

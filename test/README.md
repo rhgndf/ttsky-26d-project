@@ -22,7 +22,9 @@ One image (default `fw/hello.hex`):
 make -B HEX=fw/memtest.hex
 ```
 
-Every image in `fw/`, which stops at the first failure and prints its log tail:
+Every image in `fw/`, `JOBS` at a time (default: all cores), without
+waveforms. Each image's log and result go to `sim_build/rtl/progs/`; a failing
+image's log tail is printed and the target exits nonzero:
 
 ```sh
 make test-progs

@@ -146,7 +146,7 @@ program/erase), and `tb.v` flags CS0/CS1 low together or both devices driving.
 Firmware (`sw/`, built into `test/fw/` with `make -C sw`) reports pass/fail
 through a PSRAM `tohost` word.
 
-* `make HEX=fw/<name>.hex` runs one image. `make test-progs` runs all of them:
-  hello, memtest, rftest, flashtest, flashtimeout, periphtest and the 41 rv32ui
-  riscv-tests. In the testbench `POLL_BITS=4`, so the timeout path is reachable.
+* `make HEX=fw/<name>.hex` runs one image. `make test-progs` runs all of them
+  in parallel: hello, memtest, rftest, flashtest, flashtimeout, periphtest and
+  the 41 rv32ui riscv-tests. In the testbench `POLL_BITS=4`, so the timeout path is reachable.
 * `GATES=yes` runs hello against the gate-level netlist (CI `gl_test`).

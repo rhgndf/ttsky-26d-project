@@ -26,7 +26,7 @@ module flash_model #(
     output reg        error
 );
 
-    reg [7:0] mem [0:SIZE-1];
+    bit [7:0] mem [0:SIZE-1];   // 2-state: starts all-zero, no init loop
 
     reg [1023:0] hexfile;
     integer ki;
@@ -51,7 +51,6 @@ module flash_model #(
         wel    = 1'b0;
         op_count = 0;
         busy_n = 0;
-        for (ki = 0; ki < SIZE; ki = ki + 1) mem[ki] = 8'h00;
         if ($value$plusargs("HEX=%s", hexfile)) $readmemh(hexfile, mem);
     end
 
@@ -163,8 +162,9 @@ module flash_model #(
                 mode = {mode[3:0], sd};
                 cnt  = cnt - 1;
                 if (cnt == 0) begin
-                    if (mode[5:4] == 2'b10)
-                        err("continuous-read mode bits 0bxx10");
+                    // X counts: synthesis may turn it into 0b10
+                    if (mode[5:4] === 2'b10 || ^mode[5:4] === 1'bx)
+                        err("continuous-read mode bits 0bxx10 or X");
                     cnt   = 4;
                     state = S_DUMMY;
                 end

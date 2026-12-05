@@ -78,7 +78,9 @@ module qspi_rf #(
     localparam F_CMD    = 2'd1;
     localparam F_POLL   = 2'd2;
 
-    reg  [2:0]  state;
+    // keep the binary encoding: yosys would recode it one-hot (+4 flops,
+    // ~240 um^2 more logic on the decode terms)
+    (* fsm_encoding = "none" *) reg  [2:0]  state;
     // in-flight MEM txn owns ibus (1) / dbus (0): SERV never raises ibus
     // and dbus cyc together, and holds a request until its ack
     wire        mem_i = !i_dbus_req;
@@ -147,9 +149,7 @@ module qspi_rf #(
     // status bit0 (BUSY, on SD1) is used live at the clk edge where SCK falls
     // at the end of poll step 15, like every other late-sampled read nibble
     wire fbusy  = sd_in[1];
-    wire f_cmd  = fop_st && (step < 5'd8);
     wire f_addr = fop_st && (fstg == F_CMD) && !fdat && (step >= 5'd8);
-    wire f_data = fop_st && fdat;
     wire [7:0] fcmd = (fstg == F_WREN) ? 8'h06 :
                       (fstg == F_CMD)  ? (i_fop_erase ? 8'h20 : 8'h32) : 8'h05;
     // maximal-length XNOR LFSR in b2[31 -: POLL_BITS] (lower bits frozen):
@@ -191,18 +191,15 @@ module qspi_rf #(
     wire [3:0] wnib  = (state == S_FLUSH) ? b1[3:0]
                                         : (wdi[0] ? dbyte[3:0] : dbyte[7:4]);
 
-    assign sd_out = !in_txn ? 4'b0000 :
-                    fop_st ? (f_cmd ? {3'b000, cmdb} :
-                              f_addr ? {3'b000, fabit} :
-                              f_data ? wnib : 4'b0000) :
-                    is_cmd  ? {3'b000, cmdb} :
-                    is_addr ? adrn :
-                    wr_data ? wnib : 4'b0000;
+    // sd_out only matters where sd_oe is set, so it is not zeroed
+    // elsewhere; serial phases drive SD0 only. The read mode byte (steps
+    // 14-15) must be 0x00: 0bxx10 would put the flash in continuous read.
+    wire ser  = is_cmd || f_addr;
+    wire quad = wr_data || (!fop_st && (is_addr || rd_mode));
+    assign sd_out = wr_data ? wnib : rd_mode ? 4'b0000 :
+                    {adrn[3:1], ser ? (is_cmd ? cmdb : fabit) : adrn[0]};
     assign sd_oe  = !in_txn ? 4'b0000 :
-                    fop_st ? ((f_cmd || f_addr) ? 4'b0001 :
-                              f_data ? 4'b1111 : 4'b0000) :
-                    is_cmd  ? 4'b0001 :
-                    (is_addr || wr_data || rd_mode) ? 4'b1111 : 4'b0000;
+                    ser ? 4'b0001 : quad ? 4'b1111 : 4'b0000;
 
     // read capture: shift sd_in into [31:28] as SCK falls at the end of each
     // data step (20-27). x0 registers read as zero (transaction still runs,
