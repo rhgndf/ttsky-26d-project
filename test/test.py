@@ -97,13 +97,14 @@ async def run_program(dut, name, expect_uart=b"", timeout_ns=200_000_000):
     rx = cocotb.start_soon(uart_rx(dut, edges))
     await reset(dut)
     val = await wait_tohost(dut, timeout_ns)
-    rx.kill()
+    rx.cancel()
     if os.getenv("UART_DEBUG"):
         print("EDGES", edges)
     chars = uart_decode(edges)
     assert val is not None, f"{name}: no tohost write (uart={chars!r})"
     assert int(dut.psram_error.value) == 0, f"{name}: PSRAM protocol error"
     assert int(dut.flash_error.value) == 0, f"{name}: flash protocol error"
+    assert int(dut.bus_error.value) == 0, f"{name}: shared QSPI bus error"
     assert val == 1, f"{name}: tohost={val:#x} (uart={chars!r})"
     if expect_uart:
         assert expect_uart in chars, \
@@ -157,3 +158,14 @@ async def test_periphtest(dut):
 async def test_riscv(dut):
     cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
     await run_program(dut, HEX.split("/")[-1], timeout_ns=400_000_000)
+
+
+# Every firmware image must be claimed by one of the tests above; otherwise
+# `make test-progs` would report PASS for an image with all tests skipped.
+KNOWN_IMAGES = ("hello", "memtest", "rftest", "flashtest", "flashtimeout",
+                "periphtest", "rv32ui")
+
+
+@cocotb.test(skip=any(k in HEX for k in KNOWN_IMAGES))
+async def test_unknown_image(dut):
+    assert False, f"no test claims HEX={HEX!r}; add one to test/test.py"

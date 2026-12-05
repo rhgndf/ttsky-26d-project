@@ -371,7 +371,7 @@ module qspi_rf #(
                             if (step == 5'd31) begin
                                 if (i_fop_erase) begin  // erase done -> POLL
                                     sck   <= 1'b0;
-                                    gap   <= 2'd1;
+                                    gap   <= 2'd2;      // tSHSL2, see below
                                     step  <= 5'b0;
                                     fstg  <= F_POLL;
                                     state <= S_IDLE;
@@ -383,8 +383,11 @@ module qspi_rf #(
                                 step <= step + 5'd1;
                         end else if (step ==
                                      (5'd13 + {1'b0, wlen_eff, 1'b0})) begin
+                            // CS# high >= 3 clk (60 ns at 50 MHz) before the
+                            // status poll: W25Q128JV tSHSL2 (erase/program ->
+                            // read status) is 50 ns; gap=1 gave only 40 ns
                             sck   <= 1'b0;
-                            gap   <= 2'd1;
+                            gap   <= 2'd2;
                             step  <= 5'b0;
                             fdat  <= 1'b0;
                             fstg  <= F_POLL;

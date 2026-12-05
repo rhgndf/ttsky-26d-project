@@ -46,3 +46,9 @@ jobs:
             test/tb.fst
             test/results.xml
             test/output/*
+
+      # every firmware image (riscv-tests, memtest, flash program/erase, ...)
+      - name: Run firmware suite
+        run: |
+          cd test
+          make test-progs

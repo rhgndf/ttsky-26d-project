@@ -1,4 +1,5 @@
 `default_nettype none
+`timescale 1ns / 1ps
 // Behavioral model of APS6404L QSPI PSRAM (cmd 0xEB read / 0x38 write).
 // 128 KB, mirrored (spec: "RAM model 128 KB mirror"). Starts empty; firmware
 // is in the flash model. Optional +RAMHEX preloads memory.

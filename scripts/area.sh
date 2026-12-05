@@ -32,5 +32,7 @@ printf "%-28s %s\n" "qspi_rf"      "$(per_module qspi_rf "" src/qspi_rf.v)"
 printf "%-28s %s\n" "gpio"         "$(per_module gpio "" src/gpio.v)"
 
 echo "== Whole SoC =="
+# synth prints its own (generic, pre-mapping) stat first: keep only the last
+# stat, i.e. the mapped sky130 cell count and area.
 yosys -p "read_verilog $SOURCES; synth -top tt_um_rhgndf_rv32i_soc -flatten; dfflibmap -liberty $LIB; abc -liberty $LIB; stat -liberty $LIB" 2>/dev/null \
-    | awk '/Number of cells|Chip area/ {print}'
+    | awk '/Number of cells|Chip area/ {print}' | tail -2

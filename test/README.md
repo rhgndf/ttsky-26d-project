@@ -1,36 +1,41 @@
-# Sample testbench for a Tiny Tapeout project
+# Testbench
 
-This is a sample testbench for a Tiny Tapeout project. It uses [cocotb](https://docs.cocotb.org/en/stable/) to drive the DUT and check the outputs.
-See below to get started or for more information, check the [website](https://tinytapeout.com/hdl/testing/).
+cocotb + Icarus Verilog testbench for `tt_um_rhgndf_rv32i_soc`. `tb.v` puts the SoC
+on a shared QSPI bus with a behavioural W25Q128 flash (`flash_model.v`, CS0, loaded
+with the firmware image) and an APS6404L PSRAM (`psram_model.v`, CS1). The models
+check the bus protocol, and firmware reports pass/fail through a PSRAM `tohost` word.
+`test.py` picks the test from the image name.
 
 ## Setting up
 
-1. Edit [Makefile](Makefile) and modify `PROJECT_SOURCES` to point to your Verilog files.
-2. Edit [tb.v](tb.v) and replace `tt_um_example` with your module name.
+```sh
+pip install -r requirements.txt   # cocotb, pytest
+```
+
+Firmware images are prebuilt in `fw/`. Rebuild them with `make -C ../sw`.
 
 ## How to run
 
-To run the RTL simulation:
+One image (default `fw/hello.hex`):
 
 ```sh
-make -B
+make -B HEX=fw/memtest.hex
 ```
 
-To run gatelevel simulation, first harden your project and copy `../runs/wokwi/results/final/verilog/gl/{your_module_name}.v` to `gate_level_netlist.v`.
+Every image in `fw/`, which stops at the first failure and prints its log tail:
 
-Then run:
+```sh
+make test-progs
+```
+
+Gate-level simulation (hello only): harden the project, copy the netlist to
+`gate_level_netlist.v`, then run:
 
 ```sh
 make -B GATES=yes
 ```
 
-If you wish to save the waveform in VCD format instead of FST format, edit tb.v to use `$dumpfile("tb.vcd");` and then run:
-
-```sh
-make -B FST=
-```
-
-This will generate `tb.vcd` instead of `tb.fst`.
+To get a VCD instead of FST, edit tb.v to use `$dumpfile("tb.vcd");` and run `make -B FST=`.
 
 ## How to view the waveform file
 

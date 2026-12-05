@@ -1,8 +1,23 @@
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
 
-# Tiny Tapeout Verilog Project Template
+# RV32I SoC (SERV) with QSPI flash + PSRAM — Tiny Tapeout 1x1
 
-- [Read the documentation for project](docs/info.md)
+A complete 32-bit RISC-V (RV32I) SoC in a single 1x1 Tiny Tapeout tile. It uses the
+bit-serial [SERV](https://github.com/olofk/serv) core, runs code directly from QSPI
+flash, keeps data **and the CPU register file** in QSPI PSRAM, and can erase and
+program its own flash in hardware. It is designed for the Tiny Tapeout QSPI Pmod.
+
+- [Project datasheet (memory map, pins, how to test)](docs/info.md)
+- [Architecture and design notes](docs/architecture.md)
+
+Quick start (needs iverilog, cocotb and a RISC-V GCC):
+
+```sh
+make -C sw                  # firmware -> test/fw/*.hex (CROSS=riscv-none-elf-)
+cd test
+make HEX=fw/hello.hex       # one image
+make test-progs             # every image in test/fw
+```
 
 ## What is Tiny Tapeout?
 

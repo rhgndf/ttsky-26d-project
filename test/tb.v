@@ -4,8 +4,9 @@
 /* Testbench: tt_um_rhgndf_rv32i_soc (SERV) + shared QSPI bus:
    uio[0]=CS0 flash (W25Q128 model, +HEX firmware), uio[6]=CS1 PSRAM (128KB),
    uio[1,2,4,5]=SD0-3, uio[3]=SCK, uio[7]=bidir GPIO (ext pull-up).
-   Asserts: CS0 & CS1 never low together.
-   Exposes tohost_flag/tohost_val and model errors to cocotb. */
+   Checks (sticky bus_error): CS0 & CS1 never low together; flash and
+   PSRAM never drive SD at the same time.
+   Exposes tohost_flag/tohost_val, bus_error and model errors to cocotb. */
 module tb ();
 
   initial begin
@@ -100,21 +101,26 @@ module tb ();
       .tohost_val (tohost_val)
   );
 
-  // ---- bus protocol assertions
+  // ---- bus protocol assertions (sticky; checked by test.py)
+  reg bus_error;
+  initial bus_error = 1'b0;
+
   always @(posedge clk) begin
-    if (rst_n && !cs0 && !cs1)
+    if (rst_n && !cs0 && !cs1) begin
       $display("BUS_ERROR: CS0 and CS1 both low (t=%0t)", $time);
+      bus_error <= 1'b1;
+    end
   end
 
   // contention: both models driving at once
-  always @(*) begin
-    if ((fl_oe & rm_oe) != 0)
+  always @(fl_oe or rm_oe) begin
+    if ((fl_oe & rm_oe) != 0) begin
       $display("BUS_ERROR: flash and psram both driving SD (t=%0t)", $time);
+      bus_error = 1'b1;
+    end
   end
 
-  // GPIO inputs: idle, spi loopback unused for now
-  always @(*) begin
-    ui_in = 8'b0;
-  end
+  // GPIO inputs idle until cocotb drives them (test.py reset())
+  initial ui_in = 8'b0;
 
 endmodule

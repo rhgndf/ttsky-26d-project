@@ -1,69 +1,133 @@
-# RV32I SoC for Tiny Tapeout (ttsky26d) — 1x1 tile design spec (authoritative)
+# RV32I SoC for Tiny Tapeout (ttsky26d) — architecture
 
-HARD CONSTRAINT: the whole design must harden in a **1x1 tile** (~161 x 111.5 um, ~18,000 um^2 die, with
-default src/config.json: PL_TARGET_DENSITY_PCT 60, CLOCK_PERIOD 20). Yosys cell-area budget target
-<= ~10,500 um^2 (sky130_fd_sc_hd, scripts/area.sh); the real verdict is a local LibreLane hardening run.
-Every flop counts (~20-25 um^2 each). Speed is irrelevant; area is everything.
-No internal SRAM (doesn't fit). Verilog-2005, `default_nettype none`, verilator -Wall lint clean, no latches.
+Top module `tt_um_rhgndf_rv32i_soc`, one **1x1 tile** (sky130, 50 MHz). The tile is
+almost full (~95% utilisation after placement), so area dominates every design
+choice; speed is secondary. Verilog-2005, `default_nettype none`, verilator `-Wall`
+clean outside the vendored SERV sources, no latches.
 
-Top module `tt_um_rhgndf_rv32i_soc`. info.yaml tiles "1x1".
+```
+           ibus/dbus            QSPI bus (uio)
+ SERV ───────────────┐      ┌──────────────────────── CS0  flash  (code, read-only data)
+ (bit-serial RV32I)  ├─ qspi_rf ─ SCK, SD0..SD3 (shared)
+  serial RF port ────┘      └──────────────────────── CS1  PSRAM  (data + register file)
+       │
+       └── dbus adr[31]=1 ── GPIO / GPIO_IO / TIMER / FLASH_STATUS (top + gpio.v)
+```
 
-## Pinout
-| pin | function |
+## Blocks
+
+| File | Contents |
 |---|---|
-| ui_in[0] | SPI MISO |
-| ui_in[7:1] | general inputs (GPIO_IN reads ui_in[7:0], unsynchronized) |
-| uo_out[0] | UART TX |
-| uo_out[1] | SPI SCK |
-| uo_out[2] | SPI MOSI |
-| uo_out[3] | SPI CS_n |
-| uo_out[7:4] | GPIO_OUT[3:0] |
-| uio[0] | PSRAM CS_n (out) |
-| uio[1] | PSRAM SCK (out) |
-| uio[5:2] | PSRAM SD3..SD0 (SD0 = uio[2]; bidir) |
-| uio[6] | I2C SDA (open drain: out=0, oe=1 drives low) |
-| uio[7] | I2C SCL (open drain) |
+| `src/serv/` | [SERV](https://github.com/olofk/serv) 1.4.0, vendored unmodified by `scripts/vendor_serv.sh`. Instantiated with `W=1`, `WITH_CSR=0`, `COMPRESSED=0`, `MDU=0`, `ALIGN=0`, `PRE_REGISTER=1`, `RESET_STRATEGY="MINI"`, reset PC `0x0`. No CSRs, traps or interrupts. |
+| `src/qspi_rf.v` | The only memory engine: serves instruction fetches, data loads/stores, the register file held in PSRAM, and the flash erase/program controller. |
+| `src/gpio.v` | Output registers for `uo_out[7:0]` and the `uio[7]` bidirectional pin. |
+| `src/tt_um_rhgndf_rv32i_soc.v` | Address decode, single-cycle acks for peripherals, 16-bit free-running timer, read mux, pad mapping. |
 
 ## Memory map
-- addr[29:28] == 2'b10 -> peripherals (0x2000_0000 + block*0x100, reg = addr[3:2] or [4:2]); everything else -> PSRAM addr[23:0] (mirrored).
-- Reset PC = 0x0000_0000. **mtvec is read-only = 0x0000_0004** (crt0 puts `j _start` at 0 and `j trap_entry` at 4; default trap_entry = infinite loop).
-- **Register file lives in PSRAM**: x[i] at byte address 0xFF_FF80 + 4*i (top 128 bytes of the 16 MB window; mirrors to the top of any power-of-2 smaller memory, e.g. 0x3FF80 in a 256 KB image). x0 is never read (value 0) nor written. Software must not use that area (linker: RAM 0..0x3FF00; stack top 0x3FE00).
-- tb/emulator tohost moves to PSRAM word 0x3FF00 (outside the register area).
-- PC is 24 bits (execution only from PSRAM); upper PC bits read as 0 (auipc/jal link values use the 24-bit PC zero-extended).
 
-## PSRAM protocol (unchanged, APS6404L-compatible, fixed 4-byte transactions)
-- SCK = clk/2, mode 0. Outputs change when SCK goes low; inputs sampled at the clk edge that raises SCK (drop the late_sample option unless free).
-- READ: CS low, 0xEB on SD0 (8 SCK), 24-bit addr quad MSB-nibble first (6 SCK), DUMMY SCK (fixed 6; a MEMCFG register is optional — drop it if it costs area), 8 data nibbles b0hi,b0lo,b1hi,...,b3lo, CS high.
-- WRITE: CS low, 0x38 on SD0 (8 SCK), addr quad (6 SCK), 8 data nibbles (same order), CS high. Always 4 bytes, word aligned. Sub-word stores: read-modify-write (see below).
-- CS high >= 4 clk between transactions. SD oe only while driving (SD1-3 oe=0 during cmd).
+| Address | Function |
+|---|---|
+| `0x0000_0000`+ | QSPI flash (CS0), `adr[23:0]`. Fetch and loads; stores are acknowledged and dropped. Programs are linked and boot here. |
+| `0x0100_0000`+ | QSPI PSRAM (CS1), `adr[23:0]`. Loads and byte/half/word stores. The linker uses the first 128 KB (`0x0100_0000..0x0101_FEFF`). |
+| `0x8000_0000` | `GPIO`: write `[7:0]` -> `uo_out`; read `[7:0]` = `ui_in`, `[8]` = `uio[7]` pin |
+| `0x8000_0004` | `GPIO_IO`: write bit0 = `uio[7]` out value, bit1 = `uio[7]` output enable (reset: input); read = as `GPIO` |
+| `0x8000_0008` | `TIMER`: 16-bit free-running counter at `clk`, read-only, not reset (`0x8000_000C` aliases it) |
+| `0x8000_002C` | `FLASH_STATUS`: bit0 `TIMEOUT` (write 1 to clear; also cleared when an op starts), bit1 `WEN` (rw, reset 0) |
+| `0x9000_0000 + a` | `FLASH_PROG` window: `sb`/`sh`/`sw` quad-programs 1/2/4 bytes at flash address `a[23:0]` |
+| `0xA000_0000 + a` | `FLASH_ERASE` window: any store erases the 4 KiB sector containing `a[23:0]` |
 
-## Recommended microarchitecture (nibble-serial, accumulator style)
-- State: PC[23:2] (22 flops), IR[31:0], A[31:0] (accumulator/shift register), B[23:0]+periph flag (effective address / jump target), T[3:0] (nibble temp), small FSM + nibble counter, carry flop, CSR flops.
-- ALU is 4 bits wide; A rotates by one nibble per step: A <= {alu(A[3:0], opnd_nib, carry), A[31:4]}; 8 steps per 32-bit op. opnd_nib source mux: incoming PSRAM nibble / immediate nibble (from IR, sign-extended, by counter) / PC nibble / constant.
-- Byte-order trick for PSRAM reads (wire order hi,lo per byte; LSB-first datapath): each nibble takes 2 clk (SCK=clk/2). On the hi nibble: T <= nib. On the lo nibble: step A with the lo nibble; on the following clk step A with T. So data streams LSB-first through the ALU as it arrives. rs2 can be combined with A on the fly while it arrives (no rs2 register): R-type = read rs1 into A, stream rs2 through ALU into A, write A to rd.
-- Writes: output nibble = A[7:4] (hi) then A[3:0] (lo), rotate A by 8 per byte.
-- Address nibble output mux (MSB first): from PC, from B, or {16'hFFFF, 1'b1, idx[4:0], 2'b00} for registers.
-- Shifts: one bit per 8-step pass (use neighbour bit A[4] for right shift, carry flop for left shift, saved sign/fill for the top nibble), repeated shamt times. Optionally a 1-clk nibble shift when remaining >= 4.
-- SLT/SLTU/branches: subtract pass, derive lt/ltu from final carry + signs (save sign bits as needed).
-- Load: A = rs1 + imm; B <= A[23:0] (+periph flag from A[29:28]); read at B into A; then align/extend (rotate by byte offset and sign/zero-extend via passes); write rd. Peripheral read: capture 32-bit periph rdata into A (parallel load or nibble-streamed, whichever is smaller).
-- Store: A = rs1 + imm; B <= A; read rs2 into A; rotate A left by 8*offset; if sub-word and PSRAM: RMW = read word at B merging nibble-by-nibble into A (keep A's nibble when its byte strobe is set, else take the memory nibble — a 4-bit mux on the step path), then write A to B. Peripheral store: parallel wdata = A (after alignment; peripherals only need word writes).
-- JAL/JALR: target -> B (JALR clears bit0); A = PC+4 -> rd; PC <= B. Branch: compare pass then A = PC + imm_b -> PC. Sequential: PC <= PC+4 (dedicated 22-bit incrementer or ALU pass — choose smaller).
-- Skip rs reads when index is 0 (A = 0) and skip the rd write when rd == 0. Skip rs2 read for non-R/B/S types.
-- FENCE/FENCE.I/WFI = NOP.
-- Traps: ecall (11), ebreak (3), illegal (2 — only cheap-to-detect illegal opcodes are required; unknown funct combinations may execute as something else), misaligned load/store/jump target optional (drop if it costs >~150 um^2). Interrupts: timer (cause 0x8000_0007), external/none. Trap: mepc <= PC (24-bit), MPIE<=MIE, MIE<=0, PC <= 4. MRET: PC <= mepc, MIE<=MPIE, MPIE<=1.
-- CSRs: mstatus (MIE b3, MPIE b7, MPP reads 11), mie (MTIE b7, MEIE b11), mip (RO: MTIP, MEIP), mepc (RW, 24-bit, [1:0]=0), mcause (RW-ish: int bit + 4-bit code stored), mtvec (RO 0x4). Everything else reads 0, writes ignored. All six CSR instruction forms.
+`adr[31]=0` selects the QSPI bus, `adr[24]` picks CS1 (PSRAM) over CS0 (flash);
+`adr[30:25]` are ignored, so both devices mirror through the low 2 GB. With
+`adr[31]=1`, `adr[29:28]=00` is the peripheral block (only `adr[5]` and
+`adr[3:2]` are decoded, so registers alias), `adr[28]` the PROG window and `adr[29]` the ERASE window
+(ERASE wins if both are set). Loads from the windows return undefined data.
 
-## Peripherals (tiny; each register 32-bit address slot, unused bits read 0)
-- Block 0 GPIO (0x2000_0000): 0x00 OUT [3:0] (rw) -> uo_out[7:4]; 0x04 IN [7:0] = ui_in (ro).
-- Block 1 UART TX only (0x2000_0100), 8N1: 0x00 DATA (write starts TX, ignored if busy); 0x04 STATUS [0] busy (ro); 0x08 DIV [11:0] clocks per bit, reset 434. (UART RX only if area remains at the end.)
-- Block 2 TIMER (0x2000_0200): 0x00 COUNT [23:0] rw, free-running at clk; 0x04 CMP [23:0] rw (reset all-ones); on COUNT==CMP: COUNT<=0, flag<=1. 0x08 CTRL/STATUS: [0] irq enable (rw), [1] flag (read; write 1 to clear). irq_timer = flag & irq_en (level) -> mip.MTIP.
-- Block 3 SPI + Block 4 I2C share ONE serial engine (one 8-bit shift register, bit counter, clock divider; SPI and I2C can't run at the same time; a shared busy bit):
-  - SPI (0x2000_0300), mode 0, MSB first: 0x00 DATA (write = start 8-bit full-duplex transfer; read = RX byte); 0x04 CTRL/STATUS: [0] busy (ro), [1] CS_n level (rw, reset 1).
-  - I2C (0x2000_0400) master: 0x00 DATA (write TX byte / read RX byte); 0x04 CMD (write, ignored if busy): [0] START, [1] WRITE, [2] READ, [3] send NACK after READ, [4] STOP (executed in that order, any subset); read = STATUS [0] busy, [1] nack received. Open drain, clock stretching optional.
-  - Shared DIV (0x2000_0308): [7:0], SPI SCK half period = I2C quarter period = DIV+1 clk, reset 124.
-- No other peripherals.
+Reset PC is `0x0` (flash). `sw/common/crt0.S` sets the stack to `0x0101_FE00`,
+copies `.data` from flash to PSRAM, clears `.bss` and calls `main`.
 
-## Software / tests (reuse phase-1 infra)
-- sw/common crt0.S: vectors at 0 (`j _start`) and 4 (`j trap_entry`, weak default loops); link.ld per the map above. Regenerate all committed hex.
-- psram_model: tohost at 0x3FF00; register area is normal memory. Keep protocol checks.
-- Tests: hello (RTL + GL, short), riscv-tests rv32ui (all 41 still must pass; RTL only), memtest (PSRAM only now: byte/half/word stores/loads + sign extension), traptest (ecall/ebreak/illegal/mret/CSRs/timer interrupt), periph tests: timer irq, SPI loopback (tb option: MOSI->MISO), I2C against the tb I2C slave model (write pointer + data, repeated-start read back, NACK on bad address), UART TX decode.
+## QSPI engine (`qspi_rf.v`)
+
+* SCK = clk/2, SPI mode 0. All pad outputs (`cs*_n`, `sd_out`, `sd_oe`) are
+  combinational on the engine state and only change on the clk edge that lowers
+  SCK; `sd_in` is sampled on the clk edge that raises SCK.
+* One 5-bit step counter counts SCK periods. Steps 0-7 command (serial, SD0),
+  8-13 24-bit address (quad, MSN first), then:
+  * **Read `0xEB`** (flash and PSRAM): 14-15 mode byte driven `0x00` (never
+    enters continuous-read mode), 16-19 bus released (4 dummy), 20-27 eight data
+    nibbles, wire order b0hi, b0lo, ... b3lo. That is 6 wait cycles, the
+    W25Q128JV default and the APS6404L requirement.
+  * **Write `0x38`** (PSRAM): 2/4/8 data nibbles for 1/2/4 bytes starting at the
+    first selected byte lane, so sub-word stores need no read-modify-write.
+* CS# is high for at least 2 clk (40 ns at 50 MHz) between transactions, and 3 clk
+  (60 ns) after a flash program/erase command (W25Q128JV tSHSL2 = 50 ns).
+* Two 32-bit data registers, both loaded straight from the pads:
+  **B1** = rs1 stream and rd capture, **B2** = rs2 stream, ibus/dbus read data and
+  the flash poll counter.
+
+### Register file in PSRAM
+
+`x[i]` lives at PSRAM byte address `0x7FFF00 + 4*i` (CPU `0x017F_FF00`, inside the
+8 MB APS6404L; on a 128 KB part, such as the simulation model, it mirrors to
+`0x0101_FF00`, just above the linker's RAM). Words are stored least-significant
+nibble first, so the first nibble read lands in `B1[3:0]`.
+
+* On `o_rf_rreq`, the engine reads `x[rs1]` into B1 and `x[rs2]` into B2 (two
+  0xEB transactions; reads of `x0` still run but the data is masked to zero), then
+  pulses `i_rf_ready` and streams B1/B2 out LSB first for 32 cycles.
+* `i_rf_ready` for writes is `o_rf_wreq` passed straight through. Every `wen0` bit
+  rotates B1 right, inserting `wdata0` at bit 31, so after the 32 write cycles B1
+  holds `rd`. A `dirty` flag forces a 4-byte 0x38 write of B1 to `x[wreg0]`
+  before the next memory, RF or flash-op transaction. SERV never writes `x0`.
+
+### Flash erase/program controller
+
+A store to the PROG/ERASE window while `WEN=1` stalls the bus while the engine
+runs, on CS0:
+
+1. `0x06` WREN; CS# high.
+2. `0x20` + 24-bit serial address (erase), or `0x32` + 24-bit serial address +
+   1/2/4 quad data bytes (program); CS# high for at least 3 clk.
+3. `0x05` read status (8 SCK command, 8 SCK released, BUSY sampled on SD1 at the
+   last bit), repeated until BUSY is clear. After `2^POLL_BITS` busy polls
+   (`POLL_BITS=20` in silicon: about 34 clk per poll, ~0.7 s at 50 MHz, above the
+   W25Q128JV 400 ms maximum sector-erase time), the op ends anyway and sets
+   `TIMEOUT`. The counter is a 20-bit XNOR LFSR in `B2[31:12]`.
+
+The store is then acknowledged. With `WEN=0` the store is acknowledged and
+ignored. `WEN` is not cleared by an op. The flash must have its QE bit set
+(needed for `0xEB` and `0x32` anyway).
+
+## Pinout
+
+| Pin | Function |
+|---|---|
+| `ui_in[7:0]` | GPIO inputs (unsynchronised) |
+| `uo_out[7:0]` | GPIO outputs; `uo_out[0]` is the software (bit-banged) UART TX |
+| `uio[0]` | CS0# flash (out) |
+| `uio[1]`, `uio[2]`, `uio[4]`, `uio[5]` | SD0, SD1, SD2, SD3 (bidir) |
+| `uio[3]` | SCK (out) |
+| `uio[6]` | CS1# PSRAM (out) |
+| `uio[7]` | bidirectional GPIO (input after reset). This is CS2 on the TT QSPI Pmod, so leave it as an input (pulled high) if a second RAM is fitted |
+
+This matches the Tiny Tapeout QSPI Pmod (W25Q128 flash on CS0, APS6404L PSRAM on CS1).
+
+## Hardening
+
+`src/config.json` keeps the template defaults except: `PL_TARGET_DENSITY_PCT` 85, no cell padding, `_1`
+drive-strength cells allowed in synthesis (`src/no_synth_area.cells`),
+`SYNTH_STRATEGY "AREA 1"`, and zero resizer hold-slack margins. Area estimate:
+`LIB=<sky130_fd_sc_hd liberty> scripts/area.sh`. Local hardening: `scripts/harden.sh`.
+
+## Tests
+
+`test/` is a cocotb + Icarus testbench with behavioural W25Q128 (`flash_model.v`)
+and APS6404L (`psram_model.v`) models on one shared bus. The models check the
+protocol (phase lengths, who drives the bus, CS# deselect time after
+program/erase), and `tb.v` flags CS0/CS1 low together or both devices driving.
+Firmware (`sw/`, built into `test/fw/` with `make -C sw`) reports pass/fail
+through a PSRAM `tohost` word.
+
+* `make HEX=fw/<name>.hex` runs one image. `make test-progs` runs all of them:
+  hello, memtest, rftest, flashtest, flashtimeout, periphtest and the 41 rv32ui
+  riscv-tests. In the testbench `POLL_BITS=4`, so the timeout path is reachable.
+* `GATES=yes` runs hello against the gate-level netlist (CI `gl_test`).

@@ -60,12 +60,18 @@ COCOTB_TEST_MODULES = test
 # include cocotb's make rules to take care of the simulator setup
 include $(shell cocotb-config --makefiles)/Makefile.sim
 
-# Run every firmware image through its own sim (each test self-selects by +HEX)
+# Run every firmware image through its own sim (each test self-selects by
+# +HEX; test.py fails an image no test claims). The last image's sim output
+# is in test-progs.log; on failure its tail is printed.
 FW_HEXS := $(sort $(wildcard fw/*.hex))
 test-progs:
 	@set -e; for h in $(FW_HEXS); do \
-	  echo "=== HEX=$$h ==="; \
 	  rm -f results.xml; \
-	  $(MAKE) HEX=$$h results.xml >/dev/null 2>&1 && \
-	    grep -q 'failures="0"' results.xml && echo "PASS $$h" || { echo "FAIL $$h"; exit 1; }; \
+	  if $(MAKE) HEX=$$h results.xml >test-progs.log 2>&1 && test -f results.xml && \
+	     ! grep -qE '<(failure|error)' results.xml; then \
+	    echo "PASS $$h"; \
+	  else \
+	    echo "FAIL $$h"; tail -n 40 test-progs.log; exit 1; \
+	  fi; \
 	done
+.PHONY: test-progs

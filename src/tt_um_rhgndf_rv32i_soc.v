@@ -12,7 +12,7 @@
 module tt_um_rhgndf_rv32i_soc #(
     parameter POLL_BITS = 20
 ) (
-    input  wire [7:0] ui_in,    // GPIO_IN (ui_in[0] = SD card MISO later)
+    input  wire [7:0] ui_in,    // GPIO_IN
     output wire [7:0] uo_out,   // GPIO_OUT (uo_out[0] = UART TX by software)
     input  wire [7:0] uio_in,   // QSPI Pmod inputs
     output wire [7:0] uio_out,  // QSPI Pmod outputs

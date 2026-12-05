@@ -7,11 +7,11 @@ Memory map (addresses with bit 31 clear go to the QSPI bus; bit 31 set selects o
 | Address | Function |
 |---------|----------|
 | `0x0000_0000`+ | QSPI flash, CS0. Read-only to software; holds the program image, linked at 0x0 |
-| `0x0100_0000`+ | QSPI PSRAM, CS1. 128 KB data RAM (loads/stores) plus the register file at `0x0101_FF00` |
+| `0x0100_0000`+ | QSPI PSRAM, CS1. Data RAM for loads/stores (the linker uses the first 128 KB). The register file occupies PSRAM `0x7FFF00..0x7FFF7F` (CPU `0x017F_FF00`; on a 128 KB part it mirrors to `0x0101_FF00`) |
 | `0x8000_0000` | `GPIO` data register: write `uo_out[7:0]`; read `[7:0]=ui_in`, `[8]=uio[7]` pin |
 | `0x8000_0004` | `GPIO_IO`: write bit0 = `uio[7]` output value, bit1 = `uio[7]` output enable; read = same as `GPIO` |
 | `0x8000_0008` | `TIMER`: free-running 16-bit counter, read-only (`0x8000_000C` reads it too) |
-| `0x8000_002C` | `FLASH_STATUS`: bit0 `TIMEOUT` (sticky, write-1-to-clear), bit1 `WEN` (write enable, resets to 0) |
+| `0x8000_002C` | `FLASH_STATUS`: bit0 `TIMEOUT` (sticky, write-1-to-clear, cleared when a new op starts), bit1 `WEN` (write enable, resets to 0) |
 | `0x9000_0000+a` | `FLASH_PROG` window: a `sb`/`sh`/`sw` store quad-programs 1/2/4 bytes at flash address `a` |
 | `0xA000_0000+a` | `FLASH_ERASE` window: any store erases the 4 KiB sector containing `a` |
 
@@ -23,7 +23,7 @@ Pin use: `uio[7:0]` is the shared SPI bus — uio0 CS0 (flash), uio1..2 SD0..SD1
 
 ## How to test
 
-Firmware lives in `sw/`: `make` builds each program into `test/fw/<name>.hex` (RISC-V, linked at 0x0). In simulation, `cd test && make HEX=fw/hello.hex` runs the cocotb testbench with behavioral flash/PSRAM models; `make test-progs` runs the whole suite (41 riscv-tests + hello, memtest, rftest, traptest, flashtest, flashtimeout, periphtest).
+Firmware lives in `sw/`: `make` builds each program into `test/fw/<name>.hex` (RISC-V, linked at 0x0; set `CROSS=` to pick the toolchain prefix, default `riscv-none-elf-`). In simulation, `cd test && make HEX=fw/hello.hex` runs the cocotb testbench with behavioral flash/PSRAM models; `make test-progs` runs the whole suite (41 riscv-tests + hello, memtest, rftest, flashtest, flashtimeout, periphtest). See [architecture.md](architecture.md) for the detailed design.
 
 On hardware, connect a QSPI flash+PSRAM Pmod to `uio[7:0]` (CS0 flash, CS1 PSRAM, uio7 available as GPIO), or emulate both chips with an RP2350. Load any `fw/*.hex` image into the flash at offset 0. `hello` prints over the software UART on `uo[0]`; `flashtest` exercises the FLASH_PROG/ERASE windows and FLASH_STATUS on sector `0x10000` — watch the UART output (or scope `uo[0]`) for the PASS/FAIL banner.
 

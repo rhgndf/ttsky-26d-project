@@ -1,4 +1,5 @@
 `default_nettype none
+`timescale 1ns / 1ps
 // Behavioral model of W25Q128 QSPI flash.
 // >=1 MB image, loaded via +HEX=<path> plusarg ($readmemh, byte-wide).
 // Commands: 0xEB quad read (mode bits must not be 0bxx10), 0x06 WREN,
@@ -9,6 +10,8 @@
 // Protocol checks on `error` / $display "FLASH_ERROR":
 //  - unknown command; program/erase without WEL or while BUSY
 //  - wrong host drive (oe) per phase; SD contention; cut phases
+//  - CS# deselect time after a program/erase command < tSHSL2 (50 ns,
+//    W25Q128JV "Erase or Program -> Read Status Registers")
 module flash_model #(
     parameter SIZE = 1024 * 1024,
     parameter BUSY_POLLS = 3
@@ -30,7 +33,14 @@ module flash_model #(
     integer op_count;         // accepted 0x20/0x32 ops (dup-op check)
     reg        wel, busy;
     integer    busy_n;
+    localparam TSHSL2_NS = 50;
+    reg        pe_txn;        // current CS-low txn is a program/erase
+    reg        pe_last;       // previous txn was a program/erase
+    time       t_cs_hi;       // when CS# last went high
     initial begin
+        pe_txn  = 1'b0;
+        pe_last = 1'b0;
+        t_cs_hi = 0;
         error  = 1'b0;
         sd_drv = 4'b0;
         sd_oe  = 4'b0;
@@ -100,6 +110,7 @@ module flash_model #(
                         if (!wel) err("program/erase without WREN");
                         if (busy) err("program/erase while BUSY");
                         op_count = op_count + 1;
+                        pe_txn = 1'b1;
                         state <= S_SADDR;
                     end
                     8'h05: begin                   // READ STATUS
@@ -191,9 +202,18 @@ module flash_model #(
         end
     end
 
+    always @(negedge cs_n) begin
+        if (pe_last && ($time - t_cs_hi) < TSHSL2_NS)
+            err("short CS# high after prog/erase");
+        pe_last = 1'b0;
+    end
+
     always @(posedge cs_n) begin
         sd_oe  <= 4'b0;
         outcnt <= 0;
+        t_cs_hi = $time;
+        pe_last = pe_txn;
+        pe_txn  = 1'b0;
         if (state == S_RD && outcnt < 8 && outcnt != 0)
             err("read data phase cut short");
         if (state == S_WDATA) begin
