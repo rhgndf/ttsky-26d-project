@@ -1,5 +1,5 @@
 `default_nettype none
-// qspi_rf — merged QSPI engine + register-file-in-PSRAM adapter (lean v4).
+// qspi_rf — merged QSPI engine + register-file-in-PSRAM adapter.
 //
 // One engine serves the whole SoC: SERV ibus/dbus memory txns and the
 // PSRAM-resident register file (x[i] at PSRAM word 0x7FFF00+4i). Exactly two
@@ -13,10 +13,13 @@
 // RF words in PSRAM are stored LSN first so B1[0] is the register's bit 0.
 //
 // One 5-bit step counter counts SCK periods within a txn (cmd 0-7, addr
-// 8-13, read mode 14-15 / dummy 16-19 / data 20-27; write data 14..14+2*len-1)
-// and then the 32-cycle stream window. sd_out/sd_oe/cs are combinational on
-// {state, step}; they only change on the clk edge that lowers SCK because
-// step only advances there. sd_in is sampled on the rising edge.
+// 8-13, read mode 14-15 / dummy 16-19 / data 20-27, end on the low half of
+// 28; write data 14..14+2*len-1) and then the 32-cycle stream window.
+// sd_out/sd_oe/cs are combinational on {state, step}; they only change on the
+// clk edge that lowers SCK because step only advances there.
+// sd_in is sampled late, on the clk edge that LOWERS SCK (the same edge on
+// which the memory launches its next nibble): the pad -> memory -> pad round
+// trip gets a full SCK period (2 clk) instead of half of one.
 module qspi_rf #(
     parameter POLL_BITS = 20
 ) (
@@ -76,22 +79,20 @@ module qspi_rf #(
     localparam F_POLL   = 2'd2;
 
     reg  [2:0]  state;
+    // in-flight MEM txn owns ibus (1) / dbus (0): SERV never raises ibus
+    // and dbus cyc together, and holds a request until its ack
+    wire        mem_i = !i_dbus_req;
+    wire        fop;        // a flash op is in progress (across CS gaps)
     reg  [31:0] b1, b2;
     reg  [4:0]  step;
     reg  [1:0]  gap;
-    reg  [4:0]  rreg0;      // rs1 index, latched 1 clk after rreq
-    reg         rreq_r;     // rreq delayed (rreg0 valid then)
     reg         rf_go;      // an rreq is awaiting service
     reg         rf_ph;      // 0: next RF txn is RD0, 1: RD1
     reg         dirty;      // B1 holds an uncommitted rd write
-    reg         mem_i;      // in-flight MEM txn owns ibus (1) / dbus (0)
     // flash erase/program controller (B2 doubles as the poll counter:
     // no read can be in flight while a stalled dbus store owns the engine)
     reg  [1:0]  fstg;       // F_WREN / F_CMD / F_POLL
     reg         fdat;       // CMD stage: address done, now quad data
-    reg         fbusy;      // sampled BUSY bit from the last POLL
-    reg         fseed;      // poll LFSR has left its zero init state
-    reg         fop;        // a flash op is in progress (across CS gaps)
     reg         wen;        // STATUS bit1, write-enable
     reg         timeout;    // STATUS bit0, sticky
 
@@ -102,6 +103,7 @@ module qspi_rf #(
                   (state == S_RD1)  || (state == S_MEM) ||
                   (state == S_FOP);
     wire fop_st = (state == S_FOP);
+    assign fop  = (fstg != F_WREN);   // only read in S_IDLE
     wire is_rd_rf = (state == S_RD0) || (state == S_RD1);
     wire we   = (state == S_FLUSH) || (state == S_MEM && !mem_i && i_dbus_we)
                 || (fop_st && fdat);
@@ -116,12 +118,12 @@ module qspi_rf #(
                       ((i_dbus_sel == 4'b0011) || (i_dbus_sel == 4'b0110) ||
                        (i_dbus_sel == 4'b1100)) ? 3'd2 : 3'd1;
 
-    wire [4:0] rfidx = (state == S_RD0) ? rreg0 :
+    wire [4:0] rfidx = (state == S_RD0) ? i_rreg0 :
                        (state == S_RD1) ? i_rreg1 : i_wreg0;
+    wire [23:0] wadr = {i_dbus_adr[23:2], wofs};   // store / flash-op address
     wire [23:0] addr24 =
         (state == S_MEM)
-            ? (mem_i ? i_ibus_adr[23:0]
-                     : (we ? {i_dbus_adr[23:2], wofs} : i_dbus_adr[23:0]))
+            ? (mem_i ? i_ibus_adr[23:0] : (we ? wadr : i_dbus_adr[23:0]))
             : (RF_BASE | {17'b0, rfidx, 2'b00});
 
     // steps
@@ -131,14 +133,19 @@ module qspi_rf #(
     wire rd_data = !we && (step >= 5'd20);
     wire wr_data =  we && (step >= 5'd14);
     wire [2:0] wlen_eff = (state == S_FLUSH) ? 3'd4 : wlen;
-    wire [4:0] last_step = we ? (5'd13 + {1'b0, wlen_eff, 1'b0}) : 5'd27;
-    wire txn_done = in_txn && !fop_st && sck && (step == last_step);
+    wire [4:0] last_step = we ? (5'd13 + {1'b0, wlen_eff, 1'b0}) : 5'd28;
+    // writes end as SCK falls on their last step; reads end on the low half
+    // of step 28, one clk after the last (late) sample at the end of step 27
+    wire txn_done = in_txn && !fop_st && (sck || !we) && (step == last_step);
 
     // S_FOP phase decode: every stage starts with a serial cmd (steps 0-7);
     // F_CMD then sends the op address serially on SD0 (steps 8-31) straight
     // from the stalled store's byte address; a program jumps back to step 14
     // for the existing quad write-data path; F_POLL releases the bus for
     // steps 8-15 (status byte on SD1).
+    // status bit0 (BUSY, on SD1) is used live at the clk edge where SCK falls
+    // at the end of poll step 15, like every other late-sampled read nibble
+    wire fbusy  = sd_in[1];
     wire f_cmd  = fop_st && (step < 5'd8);
     wire f_addr = fop_st && (fstg == F_CMD) && !fdat && (step >= 5'd8);
     wire f_data = fop_st && fdat;
@@ -151,7 +158,9 @@ module qspi_rf #(
     // maximal for the right-shift XNOR form.
     wire lfsr_fb = (POLL_BITS == 20) ? ~(b2[12] ^ b2[29])
                                    : ~(b2[31] ^ b2[28]);
-    wire lfsr_done = fseed && (b2[31 -: POLL_BITS] == {POLL_BITS{1'b0}});
+    // b2[31-POLL_BITS] (first frozen bit) is set by the first shift: it
+    // tells the returned-to-zero state from the zero init state
+    wire lfsr_done = b2[31-POLL_BITS] && (b2[31 -: POLL_BITS] == {POLL_BITS{1'b0}});
 `ifndef SYNTHESIS
 `ifndef YOSYS
     if ((POLL_BITS != 4) && (POLL_BITS != 20)) begin : bad_poll_bits
@@ -159,8 +168,7 @@ module qspi_rf #(
     end
 `endif
 `endif
-    wire [23:0] fadr  = {i_dbus_adr[23:2], wofs};
-    wire        fabit = fadr[5'd31 - step];
+    wire        fabit = wadr[5'd31 - step];
 
     // outputs
     assign cs0_n = !(in_txn && !cs1);
@@ -191,9 +199,10 @@ module qspi_rf #(
                     is_cmd  ? 4'b0001 :
                     (is_addr || wr_data || rd_mode) ? 4'b1111 : 4'b0000;
 
-    // read capture: shift sd_in into [31:28] on each rising edge during data
-    // steps. x0 registers read as zero (transaction still runs, input masked).
-    wire       rd_samp = in_txn && rd_data && !sck && !fop_st;
+    // read capture: shift sd_in into [31:28] as SCK falls at the end of each
+    // data step (20-27). x0 registers read as zero (transaction still runs,
+    // input masked).
+    wire       rd_samp = in_txn && rd_data && sck && !fop_st;
     wire [3:0] sdin_m  = (is_rd_rf && (rfidx == 5'b0)) ? 4'b0000 : sd_in;
 
     // stream window: 32 shifts on the 32 cycles after the ready pulse
@@ -210,7 +219,7 @@ module qspi_rf #(
     assign o_dbus_ack = txn_done && (state == S_MEM) && !mem_i;
     assign o_ibus_ack = txn_done && (state == S_MEM) &&  mem_i;
 
-    // a POLL completes the op: BUSY clear -> done; pcnt full -> TIMEOUT
+    // a POLL completes the op: BUSY clear -> done; LFSR wrapped -> TIMEOUT
     assign o_fop_ack = fop_st && (fstg == F_POLL) && sck && (step == 5'd15)
                        && (!fbusy || lfsr_done);
 
@@ -230,23 +239,15 @@ module qspi_rf #(
             step   <= 5'b0;
             sck    <= 1'b0;
             gap    <= 2'b0;
-            rreg0  <= 5'b0;
-            rreq_r <= 1'b0;
             rf_go  <= 1'b0;
             rf_ph  <= 1'b0;
             dirty  <= 1'b0;
-            mem_i  <= 1'b0;
             fstg   <= F_WREN;
             fdat   <= 1'b0;
-            fbusy  <= 1'b0;
-            fseed  <= 1'b0;
-            fop    <= 1'b0;
             wen    <= 1'b0;
             timeout<= 1'b0;
         end else begin
-            rreq_r <= i_rreq;
-            if (rreq_r) begin
-                rreg0 <= i_rreg0;
+            if (i_rreq) begin
                 rf_go <= 1'b1;
                 rf_ph <= 1'b0;
             end
@@ -270,9 +271,8 @@ module qspi_rf #(
                 b2 <= {b2[0], b2[31:1]};
             else if ((state == S_FOP) && (fstg == F_POLL) && sck &&
                      (step == 5'd15) && fbusy) begin
-                b2 <= {lfsr_fb, b2[31 -: POLL_BITS-1],
-                       b2[31-POLL_BITS:0]};         // poll count (LFSR)
-                fseed <= |b2[31 -: POLL_BITS] | lfsr_fb;
+                b2 <= {lfsr_fb, b2[31 -: POLL_BITS-1], 1'b1,
+                       b2[30-POLL_BITS:0]};         // poll count (LFSR)
             end
 
 
@@ -304,63 +304,49 @@ module qspi_rf #(
                 end else if (i_fop_req) begin
                     state   <= S_FOP;
                     step    <= 5'b0;
-                    fstg    <= F_WREN;
                     fdat    <= 1'b0;
-                    fbusy   <= 1'b0;
-                    fseed   <= 1'b0;
-                    fop     <= 1'b1;
                     timeout <= 1'b0;
                 end else if (i_dbus_req) begin
                     state <= S_MEM;
-                    mem_i <= 1'b0;
                     step  <= 5'b0;
                 end else if (i_ibus_req) begin
                     state <= S_MEM;
-                    mem_i <= 1'b1;
                     step  <= 5'b0;
                 end
             end
 
             S_FLUSH, S_RD0, S_RD1, S_MEM: begin
                 sck <= ~sck;
-                if (sck) begin                 // SCK falls: advance step
-                    if (txn_done) begin
-                        sck  <= 1'b0;
-                        gap  <= 2'd1;
-                        step <= 5'b0;
-                        case (state)
-                        S_FLUSH: begin
-                            dirty <= 1'b0;
-                            state <= S_IDLE;
-                        end
-                        S_RD0: begin
-                            rf_ph <= 1'b1;
-                            state <= S_IDLE;
-                        end
-                        S_RD1: begin
-                            rf_go <= 1'b0;
-                            state <= S_STREAM;
-                        end
-                        default: state <= S_IDLE;   // S_MEM: ack pulse this clk
-                        endcase
-                    end else
-                        step <= step + 5'd1;
-                end
+                if (txn_done) begin
+                    sck  <= 1'b0;           // reads end with SCK low
+                    gap  <= 2'd1;
+                    step <= 5'b0;           // S_STREAM counts from 0
+                    case (state)
+                    S_FLUSH: begin
+                        dirty <= 1'b0;
+                        state <= S_IDLE;
+                    end
+                    S_RD0: begin
+                        rf_ph <= 1'b1;
+                        state <= S_IDLE;
+                    end
+                    S_RD1: begin
+                        rf_go <= 1'b0;
+                        state <= S_STREAM;
+                    end
+                    default: state <= S_IDLE;   // S_MEM: ack pulse this clk
+                    endcase
+                end else if (sck)           // SCK falls: advance step
+                    step <= step + 5'd1;
             end
 
             S_FOP: begin
                 sck <= ~sck;
-                if (!sck) begin
-                    // SCK rises at step 15 of a poll: status bit0 = BUSY
-                    if ((fstg == F_POLL) && (step == 5'd15))
-                        fbusy <= sd_in[1];
-                end else begin        // SCK falls
+                if (sck) begin        // SCK falls
                     case (fstg)
                     F_WREN: begin     // cmd only, then CS-high gap
                         if (step == 5'd7) begin
-                            sck   <= 1'b0;
                             gap   <= 2'd1;
-                            step  <= 5'b0;
                             fstg  <= F_CMD;
                             state <= S_IDLE;
                         end else
@@ -370,9 +356,7 @@ module qspi_rf #(
                         if (!fdat) begin
                             if (step == 5'd31) begin
                                 if (i_fop_erase) begin  // erase done -> POLL
-                                    sck   <= 1'b0;
                                     gap   <= 2'd2;      // tSHSL2, see below
-                                    step  <= 5'b0;
                                     fstg  <= F_POLL;
                                     state <= S_IDLE;
                                 end else begin     // prog -> quad data phase
@@ -386,9 +370,7 @@ module qspi_rf #(
                             // CS# high >= 3 clk (60 ns at 50 MHz) before the
                             // status poll: W25Q128JV tSHSL2 (erase/program ->
                             // read status) is 50 ns; gap=1 gave only 40 ns
-                            sck   <= 1'b0;
                             gap   <= 2'd2;
-                            step  <= 5'b0;
                             fdat  <= 1'b0;
                             fstg  <= F_POLL;
                             state <= S_IDLE;
@@ -397,13 +379,11 @@ module qspi_rf #(
                     end
                     default: begin    // F_POLL: cmd + 8 released clocks
                         if (step == 5'd15) begin
-                            sck   <= 1'b0;
-                            step  <= 5'b0;
                             state <= S_IDLE;
                             if (!fbusy)
-                                fop <= 1'b0;          // done -> ack
+                                fstg <= F_WREN;       // done -> ack
                             else if (lfsr_done) begin
-                                fop     <= 1'b0;
+                                fstg    <= F_WREN;
                                 timeout <= 1'b1;      // done -> ack + TIMEOUT
                             end else
                                 gap <= 2'd1;          // poll again

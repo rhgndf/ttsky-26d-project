@@ -87,7 +87,7 @@ module tt_um_rhgndf_rv32i_soc #(
     /* verilator lint_on PINCONNECTEMPTY */
 
     // ---------------------------------------------------------------
-    // qspi_rf — merged QSPI engine + RF-in-PSRAM adapter (lean v4).
+    // qspi_rf — merged QSPI engine + RF-in-PSRAM adapter.
     // Serves ibus/dbus memory txns and the PSRAM register file.
     // Peripheral and flash-region-write ops never reach it.
     // ---------------------------------------------------------------
