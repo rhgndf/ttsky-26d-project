@@ -64,9 +64,8 @@ module flash_model #(
     reg [7:0]  mode;          // mode bits from first 2 wait clocks
     reg [31:0] wdat;          // program data nibble accumulator
     integer    wnib;          // nibbles received so far
-    integer    i, b;
 
-    task err(input [255:0] msg);
+    task err(input [8*64-1:0] msg);   // up to 64 chars
         begin
             $display("FLASH_ERROR: %0s (t=%0t)", msg, $time);
             error = 1'b1;
@@ -130,7 +129,6 @@ module flash_model #(
                 cnt  = cnt + 1;
                 if (cnt == 6) begin
                     cnt   = 2;
-                    mode  = 8'b0;
                     state = S_MODE;
                 end
             end
@@ -145,8 +143,8 @@ module flash_model #(
                         state = S_WDATA;
                     end else begin                 // erase: sector -> 0xFF
                         // addr was just blocking-updated: use it, not maddr
-                        for (b = 0; b < 4096; b = b + 1)
-                            mem[((addr & ~24'hFFF) + b) & (SIZE-1)] = 8'hFF;
+                        for (ki = 0; ki < 4096; ki = ki + 1)
+                            mem[((addr & ~24'hFFF) + ki) & (SIZE-1)] = 8'hFF;
                         wel    <= 1'b0;
                         busy   <= 1'b1;
                         busy_n <= BUSY_POLLS;
@@ -204,7 +202,7 @@ module flash_model #(
 
     always @(negedge cs_n) begin
         if (pe_last && ($time - t_cs_hi) < TSHSL2_NS)
-            err("short CS# high after prog/erase");
+            err("CS# high < tSHSL2 (50 ns) after program/erase");
         pe_last = 1'b0;
     end
 
@@ -219,10 +217,10 @@ module flash_model #(
         if (state == S_WDATA) begin
             if (wnib == 0 || (wnib & 1))
                 err("program data not a whole number of bytes");
-            for (i = 0; i < (wnib >> 1); i = i + 1)
-                mem[(maddr + i) & (SIZE-1)] =
-                    mem[(maddr + i) & (SIZE-1)] &
-                    wdat[8*((wnib >> 1) - 1 - i) +: 8];   // AND-program
+            for (ki = 0; ki < (wnib >> 1); ki = ki + 1)
+                mem[(maddr + ki) & (SIZE-1)] =
+                    mem[(maddr + ki) & (SIZE-1)] &
+                    wdat[8*((wnib >> 1) - 1 - ki) +: 8];   // AND-program
             wel    <= 1'b0;
             busy   <= 1'b1;
             busy_n <= BUSY_POLLS;

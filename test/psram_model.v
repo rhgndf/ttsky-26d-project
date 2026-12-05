@@ -22,7 +22,6 @@ module psram_model #(
     reg [7:0] mem [0:SIZE-1];
 
     reg [1023:0] ramhex;
-    integer dummy_cycles;
     integer ki;
     initial begin
         error       = 1'b0;
@@ -31,7 +30,6 @@ module psram_model #(
         sd_drv      = 4'b0;
         sd_oe       = 4'b0;
         for (ki = 0; ki < SIZE; ki = ki + 1) mem[ki] = 8'h00;
-        if (!$value$plusargs("DUMMY=%d", dummy_cycles)) dummy_cycles = 6;
         if ($value$plusargs("RAMHEX=%s", ramhex)) $readmemh(ramhex, mem);
     end
 
@@ -44,10 +42,9 @@ module psram_model #(
     reg [7:0]  cmd;
     reg [23:0] addr;
     wire [23:0] maddr = addr & (SIZE - 1);
-    reg [7:0]  wbyte;
-    reg [31:0] tohost_acc;
+    reg [3:0]  whi;           // high nibble of the byte being written
 
-    task err(input [255:0] msg);
+    task err(input [8*64-1:0] msg);   // up to 64 chars
         begin
             $display("PSRAM_ERROR: %0s (t=%0t)", msg, $time);
             error = 1'b1;
@@ -95,7 +92,7 @@ module psram_model #(
                 if (cnt == 6) begin
                     cnt = 0;
                     if (cmd == 8'hEB) begin
-                        cnt   = dummy_cycles;
+                        cnt   = 6;   // 2 mode + 4 dummy clocks
                         state = S_DUMMY;
                     end else begin
                         wnib  = 0;
@@ -119,12 +116,11 @@ module psram_model #(
                 if (host_oe != 4'hf) err("host oe!=f in write data");
 
                 if (wnib[0] == 0) begin
-                    wbyte[7:4] = sd;
+                    whi = sd;
                 end else begin
-                    wbyte[3:0] = sd;
-                    mem[(maddr + (wnib >> 1)) & (SIZE-1)] = {wbyte[7:4], sd};
+                    mem[(maddr + (wnib >> 1)) & (SIZE-1)] = {whi, sd};
                     if ((maddr + (wnib >> 1)) == 24'h1FEFC) begin
-                        tohost_val <= {24'b0, wbyte[7:4], sd};
+                        tohost_val <= {24'b0, whi, sd};
                         tohost_flag <= 1'b1;
                     end
                 end
@@ -143,7 +139,7 @@ module psram_model #(
                 sd_oe  <= 4'hf;
                 outcnt <= outcnt + 1;
             end
-        end else if (!cs_n && state != S_RD) begin
+        end else if (!cs_n) begin
             sd_oe <= 4'b0;
         end
     end
@@ -157,8 +153,6 @@ module psram_model #(
             err("read data phase cut short");
         state <= S_CMD;
         cnt   <= 0;
-        wnib  <= 0;
-        tohost_acc <= 32'b0;
     end
 
 endmodule

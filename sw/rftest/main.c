@@ -2,11 +2,9 @@
 #include "print.h"
 
 /* Register-file test: x1..x31 all hold distinct values across many
-   instructions. Sets each GPR to a distinct constant, runs a dependent
-   chain mixing them, and verifies the result. Fails via tohost code. */
-
-// sum of 1..31 plus distinct offsets: x[i] = i*0x101 for i=1..31
-// checked by folding all registers through xor/add into a0.
+   instructions. Sets each GPR to x[i] = i*0x101, folds them into a0 with a
+   dependent xor chain and checks the result. A failure writes a code to
+   0x0101FEF8 and hangs (the tb then times out waiting for tohost). */
 
 __attribute__((naked)) static uint32_t rf_sum(void) {
     __asm__ volatile(
@@ -35,7 +33,7 @@ __attribute__((naked)) static uint32_t rf_sum(void) {
         "xor a0, a0, x23\n xor a0, a0, x24\n xor a0, a0, x25\n"
         "xor a0, a0, x26\n xor a0, a0, x27\n xor a0, a0, x28\n"
         "xor a0, a0, x29\n xor a0, a0, x30\n xor a0, a0, x31\n"
-        // restore sp and ra, stash result
+        // restore sp and ra (result is in a0)
         "lui t6, 0x01010\n"
         "lw  sp, 0x700(t6)\n"
         "lw  ra, 0x704(t6)\n"

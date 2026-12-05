@@ -31,6 +31,8 @@
 /* tohost: PSRAM byte 0x0101FEFC (tb model watches device addr 0x1FEFC) */
 #define TOHOST           REG8(0x0101FEFCu)
 #define TOHOST_PASS      1u
+/* fail: tohost=0 and fail code (test number << 1) | 1 just below it */
+#define FAIL(n) do { TOHOST = 0; REG32(0x0101FEF8) = ((n) << 1) | 1; for(;;); } while (0)
 
 /* bit-banged UART TX on uo_out[0]. UART_DELAY 1 = 3810 clk per bit
  * (13123 baud at 50 MHz, 9600 baud at 36.576 MHz); each extra iteration adds

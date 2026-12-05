@@ -1,9 +1,6 @@
 #include "soc.h"
 #include "print.h"
 
-// fail code = (test number << 1) | 1  (odd, never 1)
-#define FAIL(n) do { TOHOST = 0; REG32(0x0101FEF8) = ((n) << 1) | 1; for(;;); } while (0)
-
 volatile uint8_t  *pb = (volatile uint8_t  *)(RAM_BASE + 0x1000);
 volatile uint16_t *ph = (volatile uint16_t *)(RAM_BASE + 0x1000);
 volatile uint32_t *pw = (volatile uint32_t *)(RAM_BASE + 0x1000);

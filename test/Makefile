@@ -7,13 +7,8 @@ FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
 
-SERV_SOURCES = serv/serv_bufreg.v serv/serv_bufreg2.v serv/serv_alu.v \
-  serv/serv_csr.v serv/serv_ctrl.v serv/serv_decode.v serv/serv_immdec.v \
-  serv/serv_mem_if.v serv/serv_rf_if.v serv/serv_rf_ram_if.v \
-  serv/serv_rf_ram.v serv/serv_state.v serv/serv_debug.v \
-  serv/serv_aligner.v serv/serv_compdec.v serv/serv_top.v
-PROJECT_SOURCES = $(SERV_SOURCES) qspi_rf.v gpio.v \
-  tt_um_rhgndf_rv32i_soc.v
+# RTL sources (relative to src/): the source_files list in info.yaml
+PROJECT_SOURCES := $(shell sed -n 's/^ *- *"\(.*\.v\)"$$/\1/p' $(SRC_DIR)/../info.yaml)
 
 # Firmware image loaded into the flash model; HEX paths relative to test/
 HEX ?= fw/hello.hex

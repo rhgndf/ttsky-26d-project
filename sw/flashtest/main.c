@@ -1,9 +1,6 @@
 #include "soc.h"
 #include "print.h"
 
-// fail code = (test number << 1) | 1  (odd, never 1)
-#define FAIL(n) do { TOHOST = 0; REG32(0x0101FEF8) = ((n) << 1) | 1; for(;;); } while (0)
-
 #define SECT 0x10000u   /* sector under test, well above the image */
 
 volatile const uint32_t *fw = (volatile const uint32_t *)(FLASH_BASE + SECT);

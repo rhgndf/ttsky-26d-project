@@ -1,9 +1,6 @@
 #include "soc.h"
 #include "print.h"
 
-// fail code = (test number << 1) | 1  (odd, never 1)
-#define FAIL(n) do { TOHOST = 0; REG32(0x0101FEF8) = ((n) << 1) | 1; for(;;); } while (0)
-
 int main(void) {
     uart_init(0);
     print("periphtest\n");

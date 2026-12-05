@@ -18,8 +18,8 @@ all: $(PROGS:%=$(OUT)/%.hex) $(RVTESTS:%=$(OUT)/%.hex)
 $(OUT):
 	mkdir -p $@
 
-$(OUT)/%.elf: %/main.c $(COMMON) | $(OUT)
-	$(CC) $(CFLAGS) common/crt0.S common/print.c $< -o $@
+$(OUT)/%.elf: %/main.c $(COMMON) common/link.ld | $(OUT)
+	$(CC) $(CFLAGS) $(COMMON) $< -o $@
 	$(OBJCOPY) -O binary $@ $@.bin
 
 $(OUT)/%.hex: $(OUT)/%.elf
@@ -29,9 +29,6 @@ $(OUT)/%.hex: $(OUT)/%.elf
 $(OUT)/rv32ui-p-%.elf: riscv-tests/rv32ui/%.S riscv-tests/riscv_test.h riscv-tests/test_macros.h | $(OUT)
 	$(CC) -march=rv32i_zicsr_zifencei -mabi=ilp32 -Os -nostdlib -ffreestanding \
 	    -Iriscv-tests -T riscv-tests/link.ld $< -o $@
-
-$(OUT)/rv32ui-p-%.hex: $(OUT)/rv32ui-p-%.elf
-	$(OBJCOPY) -O verilog --verilog-data-width=1 $< $@
 
 clean:
 	rm -rf $(OUT)

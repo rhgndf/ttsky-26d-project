@@ -5,14 +5,9 @@ set -e
 cd "$(dirname "$0")/.."
 LIB=${LIB:?Set LIB to the sky130_fd_sc_hd liberty (source ~/env.sh)}
 
-SERV_SRCS="src/serv/serv_bufreg.v src/serv/serv_bufreg2.v src/serv/serv_alu.v \
-src/serv/serv_csr.v src/serv/serv_ctrl.v src/serv/serv_decode.v \
-src/serv/serv_immdec.v src/serv/serv_mem_if.v src/serv/serv_rf_if.v \
-src/serv/serv_rf_ram_if.v src/serv/serv_rf_ram.v src/serv/serv_state.v \
-src/serv/serv_debug.v src/serv/serv_aligner.v src/serv/serv_compdec.v \
-src/serv/serv_top.v"
-
-SOURCES="$SERV_SRCS src/qspi_rf.v src/gpio.v src/tt_um_rhgndf_rv32i_soc.v"
+# Sources: the source_files list in info.yaml (paths relative to src/).
+SOURCES=$(sed -n 's/^ *- *"\(.*\.v\)"$/src\/\1/p' info.yaml | tr '\n' ' ')
+SERV_SRCS=$(printf '%s\n' $SOURCES | grep '^src/serv/' | tr '\n' ' ')
 
 # Per-module area: synthesize each block alone.
 per_module() {

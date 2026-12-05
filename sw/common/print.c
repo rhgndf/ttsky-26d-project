@@ -1,9 +1,9 @@
 #include "soc.h"
 #include "print.h"
 
-/* Bit-banged UART TX (8N1) on uo_out[0] via GPIO. The tb measures the actual
-   bit width from the first start bit, so the exact rate doesn't matter as
-   long as it's roughly constant. */
+/* Bit-banged UART TX (8N1) on uo_out[0] via GPIO. Every bit takes the same
+   code path, so the bit time is a fixed number of clocks (see UART_DELAY in
+   soc.h). The tb decodes using the shortest pulse it sees as the bit time. */
 static void uart_delay(void) {
     for (volatile int i = 0; i < UART_DELAY; i++) {}
 }
