@@ -78,9 +78,7 @@ module qspi_rf #(
     localparam F_CMD    = 2'd1;
     localparam F_POLL   = 2'd2;
 
-    // keep the binary encoding: yosys would recode it one-hot (+4 flops,
-    // ~240 um^2 more logic on the decode terms)
-    (* fsm_encoding = "none" *) reg  [2:0]  state;
+    reg  [2:0]  state;
     // in-flight MEM txn owns ibus (1) / dbus (0): SERV never raises ibus
     // and dbus cyc together, and holds a request until its ack
     wire        mem_i = !i_dbus_req;
@@ -124,7 +122,6 @@ module qspi_rf #(
                        (state == S_RD1) ? i_rreg1 : i_wreg0;
     wire [23:0] wadr = {i_dbus_adr[23:2], wofs};   // store / flash-op address
     wire [23:0] addr24 =
-        fop_st ? wadr :                             // flash op address
         (state == S_MEM)
             ? (mem_i ? i_ibus_adr[23:0] : (we ? wadr : i_dbus_adr[23:0]))
             : (RF_BASE | {17'b0, rfidx, 2'b00});
@@ -149,7 +146,9 @@ module qspi_rf #(
     // status bit0 (BUSY, on SD1) is used live at the clk edge where SCK falls
     // at the end of poll step 15, like every other late-sampled read nibble
     wire fbusy  = sd_in[1];
+    wire f_cmd  = fop_st && (step < 5'd8);
     wire f_addr = fop_st && (fstg == F_CMD) && !fdat && (step >= 5'd8);
+    wire f_data = fop_st && fdat;
     wire [7:0] fcmd = (fstg == F_WREN) ? 8'h06 :
                       (fstg == F_CMD)  ? (i_fop_erase ? 8'h20 : 8'h32) : 8'h05;
     // maximal-length XNOR LFSR in b2[31 -: POLL_BITS] (lower bits frozen):
@@ -169,6 +168,7 @@ module qspi_rf #(
     end
 `endif
 `endif
+    wire        fabit = wadr[5'd31 - step];
 
     // outputs
     assign cs0_n = !(in_txn && !cs1);
@@ -176,13 +176,7 @@ module qspi_rf #(
 
     wire [7:0] cmd   = fop_st ? fcmd : (we ? 8'h38 : 8'hEB);
     wire       cmdb  = cmd[3'd7 - step[2:0]];
-    // address nibble: quad (steps 8-13) or, in S_FOP, the nibble holding
-    // serial address bit 31-step (steps 8-31): one mux serves both
-    wire [4:0] qnib  = 5'd13 - step;
-    wire [2:0] anib  = fop_st ? ~step[4:2] : qnib[2:0];
-    wire [31:0] addr32 = {8'b0, addr24};   // nibbles 7-6: mode byte 0x00
-    wire [3:0] adrn  = addr32[anib * 4 +: 4];
-    wire       fabit = adrn[~step[1:0]];
+    wire [3:0] adrn  = addr24[(5'd13 - step) * 4 +: 4];
 
     // store data: lane-placed like sel; first emitted nibble is the lane's
     // high nibble (wire order b0hi, b0lo, ...). RF write emits B1[3:0].
@@ -192,16 +186,18 @@ module qspi_rf #(
     wire [3:0] wnib  = (state == S_FLUSH) ? b1[3:0]
                                         : (wdi[0] ? dbyte[3:0] : dbyte[7:4]);
 
-    // sd_out only matters where sd_oe is set, so it is not zeroed
-    // elsewhere; serial phases drive SD0 only. The read mode byte (steps
-    // 14-15, adrn nibbles 7-6) comes from the zero padding in addr32: it
-    // must be 0x00, since 0bxx10 would put the flash in continuous read.
-    wire ser  = is_cmd || f_addr;
-    wire quad = wr_data || (!fop_st && (is_addr || rd_mode));
-    assign sd_out = wr_data ? wnib :
-                    {adrn[3:1], ser ? (is_cmd ? cmdb : fabit) : adrn[0]};
+    assign sd_out = !in_txn ? 4'b0000 :
+                    fop_st ? (f_cmd ? {3'b000, cmdb} :
+                              f_addr ? {3'b000, fabit} :
+                              f_data ? wnib : 4'b0000) :
+                    is_cmd  ? {3'b000, cmdb} :
+                    is_addr ? adrn :
+                    wr_data ? wnib : 4'b0000;
     assign sd_oe  = !in_txn ? 4'b0000 :
-                    ser ? 4'b0001 : quad ? 4'b1111 : 4'b0000;
+                    fop_st ? ((f_cmd || f_addr) ? 4'b0001 :
+                              f_data ? 4'b1111 : 4'b0000) :
+                    is_cmd  ? 4'b0001 :
+                    (is_addr || wr_data || rd_mode) ? 4'b1111 : 4'b0000;
 
     // read capture: shift sd_in into [31:28] as SCK falls at the end of each
     // data step (20-27). x0 registers read as zero (transaction still runs,
@@ -410,7 +406,7 @@ module qspi_rf #(
     end
 
     wire _unused = &{1'b0, i_ibus_adr[31:25], i_dbus_adr[31:25], lane[3:2],
-                     i_dbus_adr[1:0], qnib[4:3], 1'b0};
+                     i_dbus_adr[1:0], 1'b0};
 
 endmodule
 `default_nettype wire

@@ -184,12 +184,12 @@ module tt_um_rhgndf_rv32i_soc #(
     assign ibus_ack = i_periph ? ibus_cyc : eng_ibus_ack;
     assign ibus_rdt = i_periph ? {24'b0, ui_in} : eng_rdt;
 
-    // Non-engine accesses ack immediately. SERV must see a single-cycle ack;
-    // that holds without extra state because SERV raises o_rf_wreq on every
-    // dbus ack and qspi_rf passes wreq straight back as i_rf_ready, so SERV's
-    // counter starts and o_dbus_cyc drops on the next clk. (If the RF ready
-    // path ever gets latency, this needs an ack-seen flop again.)
-    wire fast_ack = dbus_cyc;
+    // Non-engine acks must be a single-cycle pulse: a level ack held over
+    // multiple cycles makes SERV treat the store as repeatedly completing
+    // and corrupts its serial pc/datapath state.
+    reg ack_seen;
+    always @(posedge clk) ack_seen <= dbus_cyc && dbus_ack;
+    wire fast_ack = dbus_cyc && !ack_seen;
 
     assign dbus_ack = fop_stall    ? fop_ack :
                       dbus_adr[31] ? fast_ack :   // periph + window access

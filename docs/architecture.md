@@ -137,6 +137,13 @@ drive-strength cells allowed in synthesis (`src/no_synth_area.cells`),
 `SYNTH_STRATEGY "AREA 1"`, and zero resizer hold-slack margins. Area estimate:
 `LIB=<sky130_fd_sc_hd liberty> scripts/area.sh`. Local hardening: `scripts/harden.sh`.
 
+Detailed routing is the limit, not cell area: placement sits at 86-90 %
+utilisation and the router starts from 4000-5000 violations. The flow is
+deterministic, but any netlist change re-rolls routing. Smaller netlists have
+needed anywhere from 17 to 41+ iterations (1 to 3+ hours in CI), and some never
+finished inside the 6-hour job limit. Run the `gds` workflow on every RTL
+change before merging it.
+
 ## Tests
 
 `test/` is a cocotb + Icarus testbench with behavioural W25Q128 (`flash_model.v`)
